@@ -38,6 +38,18 @@ export function graphDbPath(repoTop, env = process.env) {
   return path.join(graphDir(repoTop, env), 'graph.db');
 }
 
+/** Superagent's bundle id. Another app may be called "Superagent" too, so the name alone is not enough. */
+const SUPERAGENT_BUNDLE_ID = 'app.constella.superagent';
+
+/** True when the app at `appPath` is our Superagent: its Info.plist carries our bundle id. */
+function isOurSuperagentApp(appPath) {
+  try {
+    return fs.readFileSync(path.join(appPath, 'Contents', 'Info.plist'), 'utf8').includes(SUPERAGENT_BUNDLE_ID);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * True only when Superagent is running/installed on this computer (or explicitly opted in via CONSTELLA_CODE_MAP=1).
  * Regular Constella plugin users without Superagent always get `false` in <0.5ms.
@@ -45,9 +57,10 @@ export function graphDbPath(repoTop, env = process.env) {
 export function hasSuperagent(env = process.env) {
   if (env.CONSTELLA_CODE_MAP === '0') return false;
   if (env.CONSTELLA_CODE_MAP === '1' || env.SUPERAGENT_PID || env.SUPERAGENT_MIND === '1') return true;
-  if (env.SUPERAGENT_APP_PATH) return fs.existsSync(env.SUPERAGENT_APP_PATH);
+  if (env.SUPERAGENT_APP_PATH) return isOurSuperagentApp(env.SUPERAGENT_APP_PATH);
   try {
-    if (fs.existsSync('/Applications/Superagent.app')) return true;
+    if (isOurSuperagentApp('/Applications/Superagent.app')) return true;
+    if (isOurSuperagentApp(path.join(os.homedir(), 'Applications', 'Superagent.app'))) return true;
     const dataFile = path.join(os.homedir(), 'Library', 'Application Support', 'Superagent', 'state.json');
     if (fs.existsSync(dataFile)) return true;
   } catch {
@@ -232,10 +245,24 @@ export function queueDirtyFiles(repoTop, relPaths, env = process.env) {
 }
 
 /**
+ * A session just saved or forgot a Constella memory: leave a one-line note in dirty.jsonl so Superagent
+ * pulls the repo's decisions again now, instead of at the next session start. No memory text is written.
+ */
+export function queueMemoryChanged(repoTop, env = process.env) {
+  if (!isCodeMapActive(repoTop, env)) return false;
+  try {
+    fs.appendFileSync(path.join(graphDir(repoTop, env), 'dirty.jsonl'), `${JSON.stringify({ memory: true, atMs: Date.now() })}\n`, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Mirror recalled Constella memories (decisions, rules, lessons, questions, handoffs) into local graph.db
  * so Superagent Mind IDE and local code_map_* MCP tools immediately see live Constella reasoning.
  */
-export async function syncMemoryOverlay(repoTop, sources, env = process.env) {
+export async function syncMemoryOverlay(repoTop, sources, env = process.env, opts = {}) {
   if (!isCodeMapActive(repoTop, env) || !Array.isArray(sources) || !sources.length) return 0;
   const db = await openDb(repoTop, env, false);
   if (!db) return 0;
@@ -350,6 +377,9 @@ export async function syncMemoryOverlay(repoTop, sources, env = process.env) {
         }
       }
     }
+    // `opts.complete`: `sources` is the WHOLE list of active memories for this repo. The recall only returns
+    // active ones, so a memory that was forgotten or replaced is missing from it: take it off the map too.
+    if (opts.complete) pruneMemoryOverlay(db, sources);
     return count;
   } catch {
     return count;
@@ -360,6 +390,41 @@ export async function syncMemoryOverlay(repoTop, sources, env = process.env) {
       /* ignore */
     }
   }
+}
+
+/** Remove every Constella memory on the map that is not in `sources`. Never touches code nodes or the demo map. */
+function pruneMemoryOverlay(db, sources) {
+  const seeded = db.prepare("SELECT value FROM meta WHERE key = 'seeded_ideal'").get();
+  if (seeded && seeded.value === 'true') return 0;
+  const keep = new Set(
+    sources.filter((s) => s && s.id).map((s) => (String(s.id).startsWith('mem:') ? String(s.id) : `mem:${s.id}`)),
+  );
+  const gone = db
+    .prepare("SELECT id FROM nodes WHERE origin = 'constella' AND id LIKE 'mem:%'")
+    .all()
+    .map((r) => String(r.id))
+    .filter((id) => !keep.has(id));
+  // The search tables are extras: a map without them must still lose the card and its pins.
+  const extra = (fn) => {
+    try {
+      fn();
+    } catch {
+      /* table not there in this map */
+    }
+  };
+  for (const id of gone) {
+    extra(() => {
+      const row = db.prepare('SELECT fts_rowid FROM fts_rowids WHERE node_id = ?').get(id);
+      if (row) {
+        db.prepare('DELETE FROM nodes_fts WHERE rowid = ?').run(row.fts_rowid);
+        db.prepare('DELETE FROM fts_rowids WHERE node_id = ?').run(id);
+      }
+    });
+    extra(() => db.prepare('DELETE FROM node_vectors WHERE node_id = ?').run(id));
+    db.prepare('DELETE FROM edges WHERE source_id = ? OR target_id = ?').run(id, id);
+    db.prepare("DELETE FROM nodes WHERE id = ? AND origin = 'constella'").run(id);
+  }
+  return gone.length;
 }
 
 /**

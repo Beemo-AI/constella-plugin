@@ -44,6 +44,16 @@
             "timeout": 2
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*[Cc]onstella.*__memory_(add|forget)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/constella-hook.mjs\" postsave",
+            "timeout": 2
+          }
+        ]
       }
     ],
     "Stop": [

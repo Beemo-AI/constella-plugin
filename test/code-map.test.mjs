@@ -14,6 +14,7 @@ import {
   pullLocalNodes,
   queryGraphNeighbors,
   queueDirtyFiles,
+  queueMemoryChanged,
   readOverview,
   syncMemoryOverlay,
   traceValue,
@@ -77,8 +78,30 @@ test('strictly dormant when Superagent is not installed or CONSTELLA_CODE_MAP=0'
       values: [],
     });
     assert.equal(queueDirtyFiles(repoTop, ['src/sessions.ts'], offEnv), false);
+    assert.equal(queueMemoryChanged(repoTop, offEnv), false);
     const rpc = await handleRpc({ id: 1, method: 'tools/list' }, offEnv);
     assert.deepEqual(rpc.result.tools, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an app that is only named Superagent does not switch the code map on', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'constella-codemap-app-'));
+  try {
+    const makeApp = (name, bundleId) => {
+      const app = path.join(root, name, 'Superagent.app');
+      fs.mkdirSync(path.join(app, 'Contents'), { recursive: true });
+      fs.writeFileSync(
+        path.join(app, 'Contents', 'Info.plist'),
+        `<plist><dict><key>CFBundleIdentifier</key><string>${bundleId}</string></dict></plist>`,
+      );
+      return app;
+    };
+    const base = { ...process.env, CONSTELLA_CODE_MAP: '', SUPERAGENT_PID: '', SUPERAGENT_MIND: '' };
+    assert.equal(hasSuperagent({ ...base, SUPERAGENT_APP_PATH: makeApp('ours', 'app.constella.superagent') }), true);
+    assert.equal(hasSuperagent({ ...base, SUPERAGENT_APP_PATH: makeApp('other', 'com.someone.superagent') }), false);
+    assert.equal(hasSuperagent({ ...base, SUPERAGENT_APP_PATH: path.join(root, 'missing', 'Superagent.app') }), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -98,6 +121,12 @@ test('queries graph neighbors, queues dirty files, syncs Constella overlay, and 
     const dirtyFile = path.join(graphDir(repoTop, env), 'dirty.jsonl');
     assert.ok(fs.readFileSync(dirtyFile, 'utf8').includes('src/sessions.ts'));
 
+    // A saved memory leaves one short note (no memory text) after the file lines.
+    assert.equal(queueMemoryChanged(repoTop, env), true);
+    const lastLine = JSON.parse(fs.readFileSync(dirtyFile, 'utf8').trim().split('\n').pop());
+    assert.equal(lastLine.memory, true);
+    assert.deepEqual(Object.keys(lastLine).sort(), ['atMs', 'memory']);
+
     const synced = await syncMemoryOverlay(
       repoTop,
       [
@@ -112,6 +141,26 @@ test('queries graph neighbors, queues dirty files, syncs Constella overlay, and 
       env,
     );
     assert.equal(synced, 1);
+
+    // Forgotten or replaced memories leave the map, but only when the list is known to be the whole list.
+    const memoryIds = () => {
+      const db = new DatabaseSync(path.join(graphDir(repoTop, env), 'graph.db'), { readOnly: true });
+      try {
+        return {
+          nodes: db.prepare("SELECT id FROM nodes WHERE id LIKE 'mem:%' ORDER BY id").all().map((r) => r.id),
+          pins: db.prepare("SELECT source_id FROM edges WHERE source_id LIKE 'mem:%' ORDER BY source_id").all().map((r) => r.source_id),
+          code: db.prepare("SELECT COUNT(*) AS c FROM nodes WHERE id NOT LIKE 'mem:%'").get().c,
+        };
+      } finally {
+        db.close();
+      }
+    };
+    const codeBefore = memoryIds().code;
+    const rule2 = { id: 'rule-2', kind: 'rule', text: 'Replaces rule-1: use setStatus() or pause()', places: [{ path: 'src/sessions.ts' }] };
+    await syncMemoryOverlay(repoTop, [rule2], env); // a partial list: rule-1 stays
+    assert.deepEqual(memoryIds().nodes, ['mem:rule-1', 'mem:rule-2']);
+    await syncMemoryOverlay(repoTop, [rule2], env, { complete: true }); // the whole list: rule-1 is gone
+    assert.deepEqual(memoryIds(), { nodes: ['mem:rule-2'], pins: ['mem:rule-2'], code: codeBefore });
 
     const meta = await extractL1Metadata(repoTop, env);
     assert.equal(meta.concepts.length, 2);

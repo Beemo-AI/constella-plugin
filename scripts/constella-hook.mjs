@@ -26,6 +26,7 @@ import {
   isCodeMapActive,
   queryGraphNeighbors,
   queueDirtyFiles,
+  queueMemoryChanged,
   syncMemoryOverlay,
 } from './lib/code-map.mjs';
 import { debugLog } from './lib/debug.mjs';
@@ -57,7 +58,7 @@ import {
 // Node 18 prints an "experimental fetch" warning to stderr; a hook must stay silent there.
 process.emitWarning = () => {};
 
-const BUDGET_MS = { start: 3000, file: 1500, postfile: 800, stop: 1500, save: 800, compact: 500 };
+const BUDGET_MS = { start: 3000, file: 1500, postfile: 800, postsave: 800, stop: 1500, save: 800, compact: 500 };
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'constella.mjs');
 const SAFETY_MS = 80;
 
@@ -207,8 +208,10 @@ async function runStart({ env, input, host, started, budget }) {
   }
   saveState(state);
   // Superagent-gated: mirror recalled memories into local graph.db if Superagent + graph.db exist (<1ms no-op otherwise).
+  // Fewer than the 50 asked for, and not the personal-only fallback: this is the whole list, so memories
+  // that were forgotten or replaced (no longer returned) are taken off the map as well.
   if (isCodeMapActive(info.top, env) && sources.length) {
-    await syncMemoryOverlay(info.top, sources, env).catch(() => {});
+    await syncMemoryOverlay(info.top, sources, env, { complete: !didFallback && sources.length < 50 }).catch(() => {});
   }
   debugLog(env, { mode: 'start', host, outcome: 'ok', status: res.status, items: sources.length, chars: text.length, repo: resolved.repo, scope: resolved.recallScope, ms: Date.now() - started });
   const systemMessage = host === 'claude-code' && firstSeenNotice ? firstSeenNotice : '';
@@ -473,6 +476,18 @@ async function runPostFile({ env, input, host, started }) {
 }
 
 /**
+ * PostToolUse on Constella's memory_add / memory_forget: strictly Superagent-gated (no-op without Superagent).
+ * Leaves a note for Superagent so the new decision shows on this repo's map right away.
+ */
+async function runPostSave({ env, input, host, started }) {
+  if (!hasSuperagent(env)) return finish('');
+  const info = await detectRepo(input.cwd || process.cwd(), 400);
+  const queued = info.top ? queueMemoryChanged(info.top, env) : false;
+  debugLog(env, { mode: 'postsave', host, queued, ms: Date.now() - started });
+  return finish('');
+}
+
+/**
  * Stop hook: strictly Superagent-gated (<0.2ms no-op when Superagent is not installed).
  * Best-effort metadata-only L1 concept sync to Constella Backend (never uploads source code).
  */
@@ -525,6 +540,7 @@ async function main() {
   if (mode === 'start') return runStart(ctx);
   if (mode === 'file') return runFile(ctx);
   if (mode === 'postfile') return runPostFile(ctx);
+  if (mode === 'postsave') return runPostSave(ctx);
   if (mode === 'stop') return runStop(ctx);
   if (mode === 'save') return runSave(ctx);
   if (mode === 'compact') return runCompact(ctx);
