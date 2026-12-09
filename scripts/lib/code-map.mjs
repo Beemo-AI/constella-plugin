@@ -128,14 +128,29 @@ export async function queryGraphNeighbors(repoTop, relPaths, env = process.env) 
 
     const nodeList = [...ownedNodes];
     const nph = nodeList.map(() => '?').join(',');
-    const edges = db
+    const fph = [...matchedFileIds].map(() => '?').join(',');
+    const kindFilter = "kind IN ('calls','imports','reads','writes','ipc_channel','handles','routes_to','emits','extends','implements')";
+    // Query incoming external callers/importers and outgoing external targets separately so
+    // intra-file calls inside large files never crowd out real cross-file callers.
+    const incomingEdges = db
       .prepare(
         `SELECT source_id, target_id, kind, label FROM edges
-         WHERE (source_id IN (${nph}) OR target_id IN (${nph}))
-           AND kind IN ('calls','imports','reads','writes','ipc_channel','handles','routes_to','emits','extends','implements')
-         LIMIT 80`,
+         WHERE target_id IN (${nph})
+           AND (owner_file_id IS NULL OR owner_file_id NOT IN (${fph}))
+           AND ${kindFilter}
+         LIMIT 120`,
+      )
+      .all(...nodeList, ...matchedFileIds);
+    const outgoingEdges = db
+      .prepare(
+        `SELECT source_id, target_id, kind, label FROM edges
+         WHERE source_id IN (${nph})
+           AND target_id NOT IN (${nph})
+           AND ${kindFilter}
+         LIMIT 60`,
       )
       .all(...nodeList, ...nodeList);
+    const edges = [...incomingEdges, ...outgoingEdges];
 
     const extIds = new Set();
     const callerNodeIds = new Set();
@@ -153,29 +168,35 @@ export async function queryGraphNeighbors(repoTop, relPaths, env = process.env) 
     const callers = new Set();
     const values = new Set();
     if (extIds.size) {
-      const extList = [...extIds].slice(0, 40);
+      const extList = [...extIds].slice(0, 120);
       const eph = extList.map(() => '?').join(',');
       const rows = db
-        .prepare(`SELECT id, kind, name, owner_file_id, concept_id FROM nodes WHERE id IN (${eph})`)
+        .prepare(`SELECT id, kind, name, qualified_name, owner_file_id, concept_id FROM nodes WHERE id IN (${eph})`)
         .all(...extList);
       const fileRelById = new Map(allFiles.map((f) => [String(f.id), normalizeRel(f.rel_path)]));
+      // Prioritize production callers/files over test files
+      rows.sort((a, b) => {
+        const aTest = String(a.concept_id || '') === 'concept:tests' ? 1 : 0;
+        const bTest = String(b.concept_id || '') === 'concept:tests' ? 1 : 0;
+        return aTest - bTest;
+      });
       for (const r of rows) {
         const id = String(r.id);
+        const rel = r.owner_file_id ? fileRelById.get(String(r.owner_file_id)) : '';
         if (r.owner_file_id && !matchedFileIds.has(String(r.owner_file_id))) {
-          const rel = fileRelById.get(String(r.owner_file_id));
           if (rel && !inputSet.has(rel)) neighborFiles.add(rel);
         }
-        if (r.concept_id) conceptIds.add(String(r.concept_id));
-        if (callerNodeIds.has(id)) callers.add(String(r.name));
+        if (r.concept_id && String(r.concept_id) !== 'concept:tests') conceptIds.add(String(r.concept_id));
+        if (callerNodeIds.has(id)) callers.add(rel ? `${r.name} (${rel})` : String(r.name));
         if (r.kind === 'value') values.add(String(r.name));
       }
     }
 
     const concepts = [...conceptIds].map((c) => c.replace(/^concept:/, '')).slice(0, 8);
     return {
-      neighborFiles: [...neighborFiles].slice(0, 12),
+      neighborFiles: [...neighborFiles].slice(0, 16),
       concepts,
-      callers: [...callers].slice(0, 10),
+      callers: [...callers].slice(0, 16),
       values: [...values].slice(0, 6),
     };
   } catch {
@@ -267,7 +288,11 @@ export async function syncMemoryOverlay(repoTop, sources, env = process.env) {
       if (!text) continue;
       const title = String(src.title || text.split('\n')[0]).slice(0, 80);
 
-      const places = Array.isArray(src.places) ? src.places : [];
+      const places = Array.isArray(src.places)
+        ? src.places
+        : src.place && typeof src.place === 'object'
+          ? [src.place]
+          : [];
       let primaryConcept = null;
       let primaryFile = null;
       const anchorTargets = [];
@@ -462,36 +487,57 @@ export async function pullLocalNodes(repoTop, query, limit = 12, env = process.e
   const db = await openDb(repoTop, env, true);
   if (!db) return { enabled: false, nodes: [], edges: [] };
   try {
-    const tokens = String(query || '')
-      .toLowerCase()
-      .match(/[a-z0-9_]{2,}/g) || [];
-    const safeFts = tokens.slice(0, 8).map((t) => `"${t}"`).join(' OR ');
+    const STOP = new Set([
+      'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'when', 'where', 'why', 'how',
+      'does', 'did', 'can', 'could', 'should', 'would', 'will', 'must', 'never', 'always', 'only',
+      'into', 'about', 'are', 'was', 'were', 'have', 'has', 'not', 'but', 'all', 'any', 'change',
+      'changes', 'breaks', 'update', 'add', 'remove', 'fix', 'using', 'modules', 'module',
+    ]);
+    const rawTokens =
+      String(query || '')
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .toLowerCase()
+        .match(/[a-z0-9_]{2,}/g) || [];
+    const tokens = [...new Set(rawTokens.filter((t) => !STOP.has(t)))];
+    const usedTokens = tokens.length ? tokens : [...new Set(rawTokens)];
+    const wantsTests = /\b(test|tests|pytest|vitest|spec)\b/i.test(String(query || ''));
+    const maxLim = Math.min(30, Math.max(1, limit));
+    const safeFts = usedTokens.slice(0, 10).map((t) => `"${t}"*`).join(' OR ');
+
+    const isTestRow = (r) =>
+      String(r.concept_id || '') === 'concept:tests' ||
+      /(^|\/)(tests?[_-]?[a-z0-9]*|__tests__|spec)\//i.test(String(r.qualified_name || r.owner_file_id || '')) ||
+      /^test_/i.test(String(r.name || ''));
+
     let hits = [];
     if (safeFts) {
       try {
-        hits = db
+        const rawHits = db
           .prepare(
-            `SELECT n.id, n.kind, n.name, n.qualified_name, n.concept_id, n.summary
+            `SELECT n.id, n.kind, n.name, n.qualified_name, n.owner_file_id, n.concept_id, n.summary, bm25(nodes_fts) AS rank
              FROM nodes_fts f JOIN nodes n ON n.id = f.node_id
-             WHERE nodes_fts MATCH ? LIMIT ?`,
+             WHERE nodes_fts MATCH ?
+             ORDER BY rank
+             LIMIT ?`,
           )
-          .all(safeFts, Math.min(20, Math.max(1, limit)));
+          .all(safeFts, wantsTests ? maxLim : maxLim * 4);
+        hits = rawHits.filter((r) => wantsTests || !isTestRow(r)).slice(0, maxLim);
       } catch {
         hits = [];
       }
     }
-    if (!hits.length && tokens.length) {
-      const like = `%${tokens[0]}%`;
+    if (!hits.length && usedTokens.length) {
+      const like = `%${usedTokens[0]}%`;
       hits = db
-        .prepare('SELECT id, kind, name, qualified_name, concept_id, summary FROM nodes WHERE lower(name) LIKE ? OR lower(summary) LIKE ? LIMIT ?')
-        .all(like, like, Math.min(20, Math.max(1, limit)));
+        .prepare('SELECT id, kind, name, qualified_name, owner_file_id, concept_id, summary FROM nodes WHERE lower(name) LIKE ? OR lower(qualified_name) LIKE ? OR lower(summary) LIKE ? LIMIT ?')
+        .all(like, like, like, maxLim);
     }
     const ids = hits.map((h) => String(h.id));
     let edges = [];
     if (ids.length) {
       const ph = ids.map(() => '?').join(',');
       edges = db
-        .prepare(`SELECT source_id, target_id, kind, label FROM edges WHERE source_id IN (${ph}) OR target_id IN (${ph}) LIMIT 40`)
+        .prepare(`SELECT source_id, target_id, kind, label FROM edges WHERE source_id IN (${ph}) OR target_id IN (${ph}) LIMIT 50`)
         .all(...ids, ...ids);
     }
     return { enabled: true, query, nodes: hits, edges };
