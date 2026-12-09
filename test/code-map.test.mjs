@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+
+import {
+  extractL1Metadata,
+  graphDbPath,
+  graphDir,
+  hasSuperagent,
+  isCodeMapActive,
+  pullLocalNodes,
+  queryGraphNeighbors,
+  queueDirtyFiles,
+  readOverview,
+  syncMemoryOverlay,
+  traceValue,
+} from '../scripts/lib/code-map.mjs';
+import { handleRpc } from '../scripts/constella-graph-mcp.mjs';
+
+function makeTempGraph() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'constella-codemap-'));
+  const repoTop = path.join(root, 'repo');
+  const constellaHome = path.join(root, '.constella');
+  fs.mkdirSync(repoTop, { recursive: true });
+  const env = { ...process.env, CONSTELLA_HOME: constellaHome, CONSTELLA_CODE_MAP: '1' };
+  const dir = graphDir(repoTop, env);
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(graphDbPath(repoTop, env));
+  db.exec(`
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE files (id TEXT PRIMARY KEY, rel_path TEXT NOT NULL, language TEXT, loc INTEGER, sha256 TEXT, mtime_ms INTEGER, concept_id TEXT);
+    CREATE TABLE nodes (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, subkind TEXT, name TEXT NOT NULL, qualified_name TEXT,
+      parent_id TEXT, concept_id TEXT, owner_file_id TEXT, summary TEXT NOT NULL DEFAULT '',
+      explanation TEXT NOT NULL DEFAULT '', signature TEXT, color TEXT, origin TEXT NOT NULL DEFAULT 'extracted',
+      start_line INTEGER, end_line INTEGER, is_exported INTEGER NOT NULL DEFAULT 0, body_hash TEXT,
+      meta_json TEXT NOT NULL DEFAULT '{}', updated_at_ms INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE edges (
+      id TEXT PRIMARY KEY, source_id TEXT NOT NULL, target_id TEXT NOT NULL, kind TEXT NOT NULL,
+      confidence TEXT NOT NULL DEFAULT 'EXTRACTED', weight REAL NOT NULL DEFAULT 1.0,
+      label TEXT NOT NULL DEFAULT '', via_line INTEGER, owner_file_id TEXT, meta_json TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE VIRTUAL TABLE nodes_fts USING fts5(node_id UNINDEXED, name, summary, explanation, rel_path);
+  `);
+  db.prepare("INSERT INTO meta VALUES ('repo_slug','demo'),('git_head','abc123')").run();
+  db.prepare("INSERT INTO nodes (id,kind,name,summary,color) VALUES ('app:demo','app','demo','Demo app','#20201E')").run();
+  db.prepare("INSERT INTO nodes (id,kind,name,parent_id,concept_id,summary,color) VALUES ('concept:sessions','concept','Sessions','app:demo','concept:sessions','Turn loop','#C7D4FC')").run();
+  db.prepare("INSERT INTO nodes (id,kind,name,parent_id,concept_id,summary,color) VALUES ('concept:agents','concept','Agents','app:demo','concept:agents','CLI adapters','#FFD2BB')").run();
+  db.prepare("INSERT INTO files VALUES ('file:src/sessions.ts','src/sessions.ts','ts',100,'h1',1,'concept:sessions')").run();
+  db.prepare("INSERT INTO files VALUES ('file:src/claude.ts','src/claude.ts','ts',80,'h2',1,'concept:agents')").run();
+  db.prepare("INSERT INTO nodes (id,kind,name,parent_id,concept_id,owner_file_id,summary) VALUES ('file:src/sessions.ts','file','sessions.ts','concept:sessions','concept:sessions','file:src/sessions.ts','SessionManager')").run();
+  db.prepare("INSERT INTO nodes (id,kind,name,parent_id,concept_id,owner_file_id,summary) VALUES ('file:src/claude.ts','file','claude.ts','concept:agents','concept:agents','file:src/claude.ts','ClaudeRunner')").run();
+  db.prepare("INSERT INTO nodes (id,kind,subkind,name,qualified_name,parent_id,concept_id,owner_file_id,summary) VALUES ('sym:src/sessions.ts::setStatus','symbol','method','setStatus','src/sessions.ts::setStatus','file:src/sessions.ts','concept:sessions','file:src/sessions.ts','Single door for status')").run();
+  db.prepare("INSERT INTO nodes (id,kind,subkind,name,qualified_name,parent_id,concept_id,owner_file_id,summary) VALUES ('val:src/types.ts::Status','value','type','status','src/types.ts::Status','file:src/sessions.ts','concept:sessions','file:src/sessions.ts','Lifecycle status')").run();
+  db.prepare("INSERT INTO edges (id,source_id,target_id,kind,label) VALUES ('e1','file:src/sessions.ts','file:src/claude.ts','calls','starts Claude')").run();
+  db.prepare("INSERT INTO edges (id,source_id,target_id,kind,label) VALUES ('e2','sym:src/sessions.ts::setStatus','val:src/types.ts::Status','writes','writes status')").run();
+  db.prepare("INSERT INTO nodes_fts VALUES ('sym:src/sessions.ts::setStatus','setStatus','Single door for status','','src/sessions.ts')").run();
+  db.close();
+  return { root, repoTop, env };
+}
+
+test('strictly dormant when Superagent is not installed or CONSTELLA_CODE_MAP=0', async () => {
+  const { root, repoTop, env } = makeTempGraph();
+  try {
+    const offEnv = { ...env, CONSTELLA_CODE_MAP: '0', SUPERAGENT_PID: '', SUPERAGENT_MIND: '' };
+    assert.equal(hasSuperagent(offEnv), false);
+    assert.equal(isCodeMapActive(repoTop, offEnv), false);
+    assert.deepEqual(await queryGraphNeighbors(repoTop, ['src/sessions.ts'], offEnv), {
+      neighborFiles: [],
+      concepts: [],
+      callers: [],
+      values: [],
+    });
+    assert.equal(queueDirtyFiles(repoTop, ['src/sessions.ts'], offEnv), false);
+    const rpc = await handleRpc({ id: 1, method: 'tools/list' }, offEnv);
+    assert.deepEqual(rpc.result.tools, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('queries graph neighbors, queues dirty files, syncs Constella overlay, and serves MCP tools when active', async () => {
+  const { root, repoTop, env } = makeTempGraph();
+  try {
+    assert.equal(isCodeMapActive(repoTop, env), true);
+
+    const neighbors = await queryGraphNeighbors(repoTop, ['src/sessions.ts'], env);
+    assert.ok(neighbors.neighborFiles.includes('src/claude.ts'));
+    assert.ok(neighbors.concepts.includes('sessions'));
+    assert.ok(neighbors.concepts.includes('agents'));
+
+    assert.equal(queueDirtyFiles(repoTop, ['src/sessions.ts'], env), true);
+    const dirtyFile = path.join(graphDir(repoTop, env), 'dirty.jsonl');
+    assert.ok(fs.readFileSync(dirtyFile, 'utf8').includes('src/sessions.ts'));
+
+    const synced = await syncMemoryOverlay(
+      repoTop,
+      [
+        {
+          id: 'rule-1',
+          kind: 'rule',
+          title: 'Only mutate status in setStatus',
+          text: 'Always go through setStatus()',
+          places: [{ path: 'src/sessions.ts' }],
+        },
+      ],
+      env,
+    );
+    assert.equal(synced, 1);
+
+    const meta = await extractL1Metadata(repoTop, env);
+    assert.equal(meta.concepts.length, 2);
+    assert.equal(meta.edges.length, 1);
+    assert.equal('source' in meta, false);
+
+    const overview = await readOverview(repoTop, env);
+    assert.equal(overview.enabled, true);
+
+    const pulled = await pullLocalNodes(repoTop, 'setStatus', 5, env);
+    assert.ok(pulled.nodes.some((n) => n.name === 'setStatus'));
+
+    const traced = await traceValue(repoTop, 'status', env);
+    assert.equal(traced.values.length, 1);
+    assert.ok(traced.values[0].writers.some((w) => w.name === 'setStatus'));
+
+    // MCP JSON-RPC tool list & call
+    const listRes = await handleRpc({ id: 1, method: 'tools/list' }, env);
+    assert.equal(listRes.result.tools.length, 5);
+    const callRes = await handleRpc(
+      { id: 2, method: 'tools/call', params: { name: 'code_map_overview', arguments: { repo_path: repoTop } } },
+      env,
+    );
+    const parsed = JSON.parse(callRes.result.content[0].text);
+    assert.equal(parsed.enabled, true);
+    assert.equal(parsed.concepts.length, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

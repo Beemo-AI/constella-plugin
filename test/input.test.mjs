@@ -50,6 +50,8 @@ describe('input', () => {
     assert.equal(pickMode(['--client', 'codex', 'file'], null), 'file');
     assert.equal(pickMode([], { hook_event_name: 'PreCompact' }), 'compact');
     assert.equal(pickMode([], { hook_event_name: 'SessionStart' }), 'start');
-    assert.equal(pickMode([], { hook_event_name: 'Stop' }), '');
+    assert.equal(pickMode([], { hook_event_name: 'PostToolUse' }), 'postfile');
+    assert.equal(pickMode([], { hook_event_name: 'Stop' }), 'stop');
+    assert.equal(pickMode([], { hook_event_name: 'UnknownEvent' }), '');
   });
 });

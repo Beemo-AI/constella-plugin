@@ -19,7 +19,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { apiBase, apiKey, callTool, resolveRepoScope } from './lib/api.mjs';
+import { apiBase, apiKey, callCodeMap, callTool, resolveRepoScope } from './lib/api.mjs';
+import {
+  extractL1Metadata,
+  hasSuperagent,
+  isCodeMapActive,
+  queryGraphNeighbors,
+  queueDirtyFiles,
+  syncMemoryOverlay,
+} from './lib/code-map.mjs';
 import { debugLog } from './lib/debug.mjs';
 import {
   compactInstructions,
@@ -49,7 +57,7 @@ import {
 // Node 18 prints an "experimental fetch" warning to stderr; a hook must stay silent there.
 process.emitWarning = () => {};
 
-const BUDGET_MS = { start: 3000, file: 1500, save: 800, compact: 500 };
+const BUDGET_MS = { start: 3000, file: 1500, postfile: 800, stop: 1500, save: 800, compact: 500 };
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'constella.mjs');
 const SAFETY_MS = 80;
 
@@ -198,6 +206,10 @@ async function runStart({ env, input, host, started, budget }) {
     if (src && src.id != null && wasShown(text, src.id)) state.shown.add(String(src.id));
   }
   saveState(state);
+  // Superagent-gated: mirror recalled memories into local graph.db if Superagent + graph.db exist (<1ms no-op otherwise).
+  if (isCodeMapActive(info.top, env) && sources.length) {
+    await syncMemoryOverlay(info.top, sources, env).catch(() => {});
+  }
   debugLog(env, { mode: 'start', host, outcome: 'ok', status: res.status, items: sources.length, chars: text.length, repo: resolved.repo, scope: resolved.recallScope, ms: Date.now() - started });
   const systemMessage = host === 'claude-code' && firstSeenNotice ? firstSeenNotice : '';
   return finish(contextJson('SessionStart', text, { systemMessage }));
@@ -377,9 +389,18 @@ async function runFile({ env, input, host, started, budget }) {
     saveState(state);
 
     const asked = fresh.length ? fresh : rels.slice(0, 5);
+    // Superagent-gated: if this repo has a local Mind Map graph.db, include 1-hop structural neighbors
+    // so memory_recall also surfaces standing rules/decisions governing upstream callers & concepts.
+    let graphNeighbors = null;
+    if (isCodeMapActive(group.top, env)) {
+      const gn = await queryGraphNeighbors(group.top, asked, env);
+      if (gn.neighborFiles.length || gn.concepts.length) {
+        graphNeighbors = { files: gn.neighborFiles, concepts: gn.concepts };
+      }
+    }
     const args = loaded
-      ? { repo: resolved.repo, files: asked, limit: 6, scope: resolved.recallScope }
-      : { repo: resolved.repo, files: asked, limit: 25, scope: resolved.recallScope };
+      ? { repo: resolved.repo, files: asked, limit: 6, scope: resolved.recallScope, ...(graphNeighbors ? { graph_neighbors: graphNeighbors } : {}) }
+      : { repo: resolved.repo, files: asked, limit: 25, scope: resolved.recallScope, ...(graphNeighbors ? { graph_neighbors: graphNeighbors } : {}) };
     let res = await callTool({ base, key, client: host, name: 'memory_recall', args, timeoutMs: remaining(started, budget) });
     if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
       rememberTeamAccessDenied(env, resolved.team);
@@ -433,6 +454,56 @@ function runSave({ env, input, host, started }) {
   );
 }
 
+/**
+ * PostToolUse on an edit: strictly Superagent-gated (<0.2ms no-op when Superagent is not installed).
+ * Queues edited repo-relative paths into ~/.constella/graphs/<repo-hash>/dirty.jsonl for instant local re-index.
+ */
+async function runPostFile({ env, input, host, started }) {
+  if (!hasSuperagent(env)) return finish('');
+  const files = editedFiles(input);
+  if (!files.length) return finish('');
+  const cwd = input.cwd || process.cwd();
+  const groups = await filesByRepo(files, cwd);
+  let queued = 0;
+  for (const group of groups.slice(0, 2)) {
+    if (queueDirtyFiles(group.top, group.rels, env)) queued += group.rels.length;
+  }
+  debugLog(env, { mode: 'postfile', host, queued, ms: Date.now() - started });
+  return finish('');
+}
+
+/**
+ * Stop hook: strictly Superagent-gated (<0.2ms no-op when Superagent is not installed).
+ * Best-effort metadata-only L1 concept sync to Constella Backend (never uploads source code).
+ */
+async function runStop({ env, input, host, started, budget }) {
+  if (!hasSuperagent(env)) return finish('');
+  const cwd = input.cwd || process.cwd();
+  const info = await detectRepo(cwd, 400);
+  if (!info.top || !isCodeMapActive(info.top, env)) return finish('');
+  const key = apiKey(env);
+  if (!key) return finish('');
+  const meta = await extractL1Metadata(info.top, env);
+  if (!meta) return finish('');
+  const repoConfig = readRepoConfig(info.top);
+  const resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo });
+  await callCodeMap({
+    base: apiBase(env),
+    key,
+    client: 'superagent',
+    method: 'POST',
+    path: '/sync',
+    body: {
+      repo: resolved.repo || meta.repo_slug,
+      to: resolved.saveTo,
+      ...meta,
+    },
+    timeoutMs: remaining(started, budget),
+  }).catch(() => {});
+  debugLog(env, { mode: 'stop', host, repo: resolved.repo, concepts: meta.concepts.length, ms: Date.now() - started });
+  return finish('');
+}
+
 /** PreCompact: Claude Code uses plain stdout as instructions for the summary. Codex ignores it, so print nothing. */
 function runCompact({ env, host, started }) {
   debugLog(env, { mode: 'compact', host, ms: Date.now() - started });
@@ -453,6 +524,8 @@ async function main() {
   const ctx = { env, input, host, started, budget };
   if (mode === 'start') return runStart(ctx);
   if (mode === 'file') return runFile(ctx);
+  if (mode === 'postfile') return runPostFile(ctx);
+  if (mode === 'stop') return runStop(ctx);
   if (mode === 'save') return runSave(ctx);
   if (mode === 'compact') return runCompact(ctx);
   return finish('');
