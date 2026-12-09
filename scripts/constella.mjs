@@ -22,7 +22,15 @@
 
 import { fileURLToPath } from 'node:url';
 
-import { apiBase, apiKey, callMeTeams, callTool, resolveRepoScope, saveTo } from './lib/api.mjs';
+import { apiBase, apiKey, callCodeMap, callMeTeams, callTool, resolveRepoScope, saveTo } from './lib/api.mjs';
+import {
+  extractL1Metadata,
+  hasSuperagent,
+  pullLocalNodes,
+  queryGraphNeighbors,
+  readOverview,
+  traceValue,
+} from './lib/code-map.mjs';
 import { handoffId } from './lib/format.mjs';
 import { detectRepo, joinAcceptBody, normalizeRepo, normalizeTeamBox, readRepoConfig, writeRepoConfig } from './lib/repo.mjs';
 import { canGuide, nodePathNote, runImport, runLogout, runSetup } from './lib/setup.mjs';
@@ -95,7 +103,7 @@ function parseArgs(argv) {
       }
     } else if (!out.command) {
       out.command = arg;
-    } else if (out.command === 'team' || out.command === 'import') {
+    } else if (out.command === 'team' || out.command === 'import' || out.command === 'map') {
       out.positionals.push(arg);
     } else {
       out.error = `unexpected argument "${arg}"`;
@@ -347,6 +355,68 @@ function print(value) {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
+/** `constella map <status|pull|impact|trace|sync>` — Superagent-gated local Mind Map CLI. */
+async function runMap(parsed, env = process.env) {
+  const sub = parsed.positionals[0] || 'status';
+  if (!hasSuperagent(env)) {
+    print({ ok: false, enabled: false, error: 'Code Map commands require Superagent (or CONSTELLA_CODE_MAP=1).' });
+    return 1;
+  }
+  const found = await detectRepo(process.cwd(), 2000);
+  const repoTop = found.top || process.cwd();
+
+  if (sub === 'status') {
+    print(await readOverview(repoTop, env));
+    return 0;
+  }
+  if (sub === 'pull') {
+    const q = parsed.flags.query || parsed.positionals.slice(1).join(' ');
+    if (!q) {
+      print({ ok: false, error: 'usage: constella map pull --query "..."' });
+      return 2;
+    }
+    print(await pullLocalNodes(repoTop, q, Number(parsed.flags.limit || 12), env));
+    return 0;
+  }
+  if (sub === 'impact') {
+    const files = list(parsed.flags.files || parsed.positionals.slice(1).join(','));
+    print(await queryGraphNeighbors(repoTop, files, env));
+    return 0;
+  }
+  if (sub === 'trace') {
+    const val = parsed.flags.query || parsed.positionals[1] || '';
+    print(await traceValue(repoTop, val, env));
+    return 0;
+  }
+  if (sub === 'sync') {
+    const key = apiKey(env);
+    if (!key) {
+      print({ ok: false, error: 'No key found. Run "constella setup" first.' });
+      return 2;
+    }
+    const meta = await extractL1Metadata(repoTop, env);
+    if (!meta) {
+      print({ ok: false, error: 'No local Mind Map index found for this repository.' });
+      return 1;
+    }
+    const info = await repoInfo(parsed.flags);
+    const resolved = resolveRepoScope({ env, repoConfig: info._config, detectedRepo: info.repo });
+    const res = await callCodeMap({
+      base: apiBase(env),
+      key,
+      client: 'superagent',
+      method: 'POST',
+      path: '/sync',
+      body: { repo: resolved.repo || meta.repo_slug, to: resolved.saveTo, ...meta },
+      timeoutMs: 15000,
+    });
+    print(res.ok ? res.data : { ok: false, status: res.status, code: res.code, error: res.message || res.error });
+    return res.ok ? 0 : 1;
+  }
+  print({ ok: false, error: `unknown map subcommand "${sub}" (expected: status, pull, impact, trace, sync)` });
+  return 2;
+}
+
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   // Bare `constella` at a keyboard starts setup. Without one it prints the usage, as before.
@@ -372,6 +442,7 @@ async function main() {
   }
   if (parsed.command === 'logout') return runLogout();
   if (parsed.command === 'team') return runTeam(parsed);
+  if (parsed.command === 'map') return runMap(parsed);
   if (parsed.command === '_signin') {
     // The browser sign-in's helper process (started by setup; not for people to run).
     await runSignIn(process.env, { emailHint: parsed.flags.email || '' });

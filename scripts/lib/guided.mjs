@@ -11,12 +11,13 @@
 import path from 'node:path';
 
 import { VERSION } from './api.mjs';
+import { hasSuperagent } from './code-map.mjs';
 import { ageText } from './format.mjs';
 import { checkFiles, describeOutcome, importAvailable, importFile, placeOf, suggestFile } from './import.mjs';
 import { detectRepo } from './repo.mjs';
 import { TOOLS, findSavedKey, joinTeam, nodePathNote, onlyFrom, startSignIn, toolSteps, waitForSignIn, waitMsFrom, whatIsThere } from './setup.mjs';
 import { openBrowser } from './signin.mjs';
-import { detectTools } from './tools.mjs';
+import { detectTools, setUpCodeMapMcp } from './tools.mjs';
 import { SPIN_FRAMES, banner, bar, colorOn, count, fit, liveBlock, paint, pressEnter, stepLine, tipsBox, wrap } from './tui.mjs';
 import * as clack from '../vendor/clack.mjs';
 
@@ -271,8 +272,12 @@ async function connect(ui, { env, flags, found, chosen }) {
 
   const toolRows = rows.filter((r) => r.name !== 'team');
   const teamRow = rows.find((r) => r.name === 'team');
+  const picked = toolRows.filter((r) => r.result.state === 'ok').map((r) => r.name);
+  if (hasSuperagent(env) && picked.length) {
+    await setUpCodeMapMcp({ env, only: new Set(picked) });
+  }
   return {
-    picked: toolRows.filter((r) => r.result.state === 'ok').map((r) => r.name),
+    picked,
     todos: toolRows.map((r) => r.result.todo).filter(Boolean),
     failed: rows.some((r) => r.state === 'fail'),
     problems: rows.filter((r) => r.state === 'fail').map((r) => ({ label: r.label, text: r.text })),
