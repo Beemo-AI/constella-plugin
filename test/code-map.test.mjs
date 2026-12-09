@@ -19,6 +19,7 @@ import {
   traceValue,
 } from '../scripts/lib/code-map.mjs';
 import { handleRpc } from '../scripts/constella-graph-mcp.mjs';
+import { setUpCodeMapMcp, withCodexCodeMapServer } from '../scripts/lib/tools.mjs';
 
 function makeTempGraph() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'constella-codemap-'));
@@ -137,6 +138,62 @@ test('queries graph neighbors, queues dirty files, syncs Constella overlay, and 
     const parsed = JSON.parse(callRes.result.content[0].text);
     assert.equal(parsed.enabled, true);
     assert.equal(parsed.concepts.length, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('setUpCodeMapMcp is a strict no-op without Superagent, and registers Cursor + Codex idempotently with Superagent', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'constella-codemap-setup-'));
+  try {
+    const constellaHome = path.join(root, '.constella');
+    const cursorHome = path.join(root, '.cursor');
+    const codexDir = path.join(root, '.codex');
+    fs.mkdirSync(cursorHome, { recursive: true });
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.writeFileSync(path.join(cursorHome, 'mcp.json'), JSON.stringify({ mcpServers: { existing: { url: 'https://example.com' } } }, null, 2));
+    fs.writeFileSync(path.join(codexDir, 'config.toml'), 'model = "o3"\n');
+
+    // 1. Non-Superagent user: strict skip, zero files written
+    const offEnv = {
+      ...process.env,
+      PATH: '',
+      CONSTELLA_HOME: constellaHome,
+      CONSTELLA_CURSOR_HOME: cursorHome,
+      CODEX_HOME: codexDir,
+      CONSTELLA_CODE_MAP: '0',
+      SUPERAGENT_PID: '',
+      SUPERAGENT_MIND: '',
+    };
+    const skipRes = await setUpCodeMapMcp({ env: offEnv });
+    assert.equal(skipRes.state, 'skip');
+    assert.equal(fs.existsSync(path.join(constellaHome, 'code-map-mcp')), false);
+    assert.equal('constella-code-map' in JSON.parse(fs.readFileSync(path.join(cursorHome, 'mcp.json'), 'utf8')).mcpServers, false);
+    assert.equal(fs.readFileSync(path.join(codexDir, 'config.toml'), 'utf8'), 'model = "o3"\n');
+
+    // 2. Superagent installed: installs self-contained files and registers Cursor + Codex idempotently
+    const onEnv = { ...offEnv, CONSTELLA_CODE_MAP: '1' };
+    const okRes = await setUpCodeMapMcp({ env: onEnv });
+    assert.equal(okRes.state, 'ok');
+    assert.ok(okRes.text.includes('cursor'));
+    assert.ok(okRes.text.includes('codex'));
+
+    const mcpScript = path.join(constellaHome, 'code-map-mcp', 'constella-graph-mcp.mjs');
+    assert.equal(fs.existsSync(mcpScript), true);
+    assert.equal(fs.existsSync(path.join(constellaHome, 'code-map-mcp', 'lib', 'code-map.mjs')), true);
+
+    const cursorJson = JSON.parse(fs.readFileSync(path.join(cursorHome, 'mcp.json'), 'utf8'));
+    assert.deepEqual(cursorJson.mcpServers['constella-code-map'], { command: 'node', args: [mcpScript] });
+    assert.deepEqual(cursorJson.mcpServers.existing, { url: 'https://example.com' });
+
+    const codexToml = fs.readFileSync(path.join(codexDir, 'config.toml'), 'utf8');
+    assert.ok(codexToml.includes('model = "o3"'));
+    assert.ok(codexToml.includes('[mcp_servers.constella-code-map]'));
+    assert.ok(codexToml.includes(JSON.stringify(mcpScript)));
+
+    // 3. Re-running withCodexCodeMapServer is idempotent (no duplicate tables)
+    const again = withCodexCodeMapServer(codexToml, mcpScript);
+    assert.equal((again.match(/\[mcp_servers\.constella-code-map\]/g) || []).length, 1);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

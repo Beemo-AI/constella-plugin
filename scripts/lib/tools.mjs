@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { hasSuperagent } from './code-map.mjs';
 import { homeDir, sameServer } from './credentials.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -484,4 +485,123 @@ export async function setUpOpenCode({ env = process.env, source } = {}) {
     return { state: 'FAIL', text: `${file} could not be written (${String((err && err.message) || err)})` };
   }
   return { state: 'ok', text: `plugin registered in ${file} (reads your saved key from ~/.constella/credentials.json)`, short: 'plugin installed' };
+}
+
+// ------------------------------------------------------------------------------- Superagent Code Map MCP
+
+const CODE_MAP_TABLE = /^\s*\[\s*mcp_servers\s*\.\s*(constella-code-map|"constella-code-map")\s*(\.[^\]]*)?\]\s*(#.*)?$/;
+const CODE_MAP_NOTE = '# Added by `constella setup` (Superagent local Code Map MCP).';
+
+/**
+ * Copy the self-contained local Code Map MCP server (`constella-graph-mcp.mjs` + `lib/code-map.mjs`)
+ * into `~/.constella/code-map-mcp/` so the registered path stays stable across npx cache cleanups.
+ */
+export function installCodeMapMcpFiles(env = process.env) {
+  const destDir = path.join(homeDir(env), 'code-map-mcp');
+  const destLib = path.join(destDir, 'lib');
+  fs.mkdirSync(destLib, { recursive: true, mode: 0o700 });
+  const srcServer = path.join(REPO_ROOT, 'scripts', 'constella-graph-mcp.mjs');
+  const srcLib = path.join(REPO_ROOT, 'scripts', 'lib', 'code-map.mjs');
+  const destServer = path.join(destDir, 'constella-graph-mcp.mjs');
+  writeFileAtomic(destServer, fs.readFileSync(srcServer, 'utf8'), 0o755);
+  writeFileAtomic(path.join(destLib, 'code-map.mjs'), fs.readFileSync(srcLib, 'utf8'), 0o644);
+  return destServer;
+}
+
+/**
+ * Return `text` (a Codex config.toml) with `[mcp_servers.constella-code-map]` set to `scriptPath`.
+ * Any older table of that name is replaced cleanly; every other line is preserved verbatim.
+ */
+export function withCodexCodeMapServer(text, scriptPath) {
+  const kept = [];
+  let skipping = false;
+  for (const line of String(text || '').split('\n')) {
+    if (TABLE_LINE.test(line)) skipping = CODE_MAP_TABLE.test(line);
+    if (skipping) continue;
+    kept.push(line);
+  }
+  const body = kept.filter((line) => line.trim() !== CODE_MAP_NOTE).join('\n').trimEnd();
+  const block = `[mcp_servers.constella-code-map]\ncommand = "node"\nargs = [${JSON.stringify(scriptPath)}]`;
+  return `${body ? `${body}\n\n` : ''}${CODE_MAP_NOTE}\n${block}\n`;
+}
+
+/**
+ * Register the local `constella-code-map` stdio MCP server in installed AI tools.
+ * Strictly a no-op (`state: 'skip'`, zero files touched) when Superagent is NOT installed.
+ */
+export async function setUpCodeMapMcp({ env = process.env, only = null } = {}) {
+  if (!hasSuperagent(env)) {
+    return { state: 'skip', text: 'Superagent not installed' };
+  }
+
+  let scriptPath;
+  try {
+    scriptPath = installCodeMapMcpFiles(env);
+  } catch (err) {
+    return { state: 'FAIL', text: `could not install local Code Map MCP files (${String((err && err.message) || err)})` };
+  }
+
+  const registered = [];
+
+  // 1. Cursor (~/.cursor/mcp.json)
+  if (!only || only.has('cursor')) {
+    const dir = env.CONSTELLA_CURSOR_HOME || path.join(os.homedir(), '.cursor');
+    if (fs.existsSync(dir)) {
+      const file = path.join(dir, 'mcp.json');
+      try {
+        const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+        if (config && typeof config === 'object' && !Array.isArray(config)) {
+          const servers = config.mcpServers && typeof config.mcpServers === 'object' ? config.mcpServers : {};
+          servers['constella-code-map'] = { command: 'node', args: [scriptPath] };
+          config.mcpServers = servers;
+          writeFileAtomic(file, `${JSON.stringify(config, null, 2)}\n`, modeOf(file, 0o600));
+          registered.push('cursor');
+        }
+      } catch {
+        // leave unreadable Cursor config untouched
+      }
+    }
+  }
+
+  // 2. Codex (~/.codex/config.toml)
+  if (!only || only.has('codex')) {
+    const dir = codexHome(env);
+    if (fs.existsSync(dir) || (await found('codex', env))) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, 'config.toml');
+        const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+        writeFileAtomic(file, withCodexCodeMapServer(before, scriptPath), modeOf(file, 0o600));
+        registered.push('codex');
+      } catch {
+        // leave Codex config untouched if unwritable
+      }
+    }
+  }
+
+  // 3. Claude Code (`claude mcp add -s user constella-code-map -- node <scriptPath>`)
+  if ((!only || only.has('claude')) && (await found('claude', env))) {
+    const existing = await run('claude', ['mcp', 'get', 'constella-code-map'], { env, timeoutMs: 30000 });
+    if (existing.code === 0 && existing.out.includes(scriptPath)) {
+      registered.push('claude');
+    } else {
+      if (existing.code === 0) {
+        await run('claude', ['mcp', 'remove', 'constella-code-map', '-s', 'user'], { env, timeoutMs: 30000 });
+      }
+      const added = await run('claude', ['mcp', 'add', '-s', 'user', 'constella-code-map', '--', 'node', scriptPath], {
+        env,
+        timeoutMs: 30000,
+      });
+      if (added.code === 0) registered.push('claude');
+    }
+  }
+
+  if (!registered.length) {
+    return { state: 'skip', text: 'no supported AI tool found for local Code Map MCP' };
+  }
+  return {
+    state: 'ok',
+    text: `local Code Map MCP registered for ${registered.join(', ')} (${scriptPath})`,
+    short: `code-map MCP (${registered.join(', ')})`,
+  };
 }

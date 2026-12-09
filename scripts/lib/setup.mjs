@@ -20,12 +20,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { COMMAND, DEFAULT_API, VERSION, callMeTeams, callTool } from './api.mjs';
+import { hasSuperagent } from './code-map.mjs';
 import { readCredentials, removeCredentials, sameServer, savedFor, writeCredentials } from './credentials.mjs';
 import { checkFiles, importAvailable, importFile, firstTopic, placeOf, plainImportLines } from './import.mjs';
 import { detectRepo, joinAcceptBody } from './repo.mjs';
 import { DESKTOP_APP_URL, WEB_APP_URL, clearSignIn, liveSignIn, openBrowser, readSignIn, startSignInHelper } from './signin.mjs';
 import { clearTeamAccessDenied } from './state.mjs';
-import { MARKETPLACE_SOURCE, setUpClaudeCode, setUpCodex, setUpCursor, setUpOpenCode } from './tools.mjs';
+import { MARKETPLACE_SOURCE, setUpClaudeCode, setUpCodeMapMcp, setUpCodex, setUpCursor, setUpOpenCode } from './tools.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -370,6 +371,10 @@ export async function runSetup({ env = process.env, flags = {}, cliPath, out = (
     if (result.todo) todos.push(result.todo);
   }
   const installed = picked.length;
+  if (hasSuperagent(env) && installed) {
+    const cm = await setUpCodeMapMcp({ env, only });
+    if (cm.state !== 'skip') say(cm.state, 'code-map', cm.text);
+  }
   if (!installed && !lines.some((l) => l.startsWith('FAIL'))) {
     say('FAIL', 'tools', 'no AI tool was found here (looked for Claude Code, Codex, Cursor and OpenCode). Your key is saved, so memory works once you install one and run this again.');
   }
