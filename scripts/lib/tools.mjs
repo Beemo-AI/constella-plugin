@@ -338,6 +338,9 @@ export function openCodeHome(env = process.env) {
  * Throws SyntaxError on invalid input.
  */
 export function parseJsonc(raw) {
+  // Pieces of the text outside string literals (comments already removed) and the literals themselves,
+  // kept apart so the trailing-comma cleanup never touches what is inside a string.
+  const parts = [];
   let out = '';
   let inString = false;
   let escape = false;
@@ -350,13 +353,18 @@ export function parseJsonc(raw) {
       out += ch;
       if (escape) escape = false;
       else if (ch === '\\') escape = true;
-      else if (ch === '"') inString = false;
+      else if (ch === '"') {
+        inString = false;
+        parts.push(out);
+        out = '';
+      }
       i += 1;
       continue;
     }
     if (ch === '"') {
       inString = true;
-      out += ch;
+      parts.push(dropTrailingCommas(out));
+      out = ch;
       i += 1;
       continue;
     }
@@ -374,8 +382,14 @@ export function parseJsonc(raw) {
     out += ch;
     i += 1;
   }
-  const withoutTrailingCommas = out.replace(/,\s*([}\]])/g, '$1');
-  return JSON.parse(withoutTrailingCommas);
+  // What is left is code after the last string, or a string that never closed (JSON.parse rejects it).
+  parts.push(inString ? out : dropTrailingCommas(out));
+  return JSON.parse(parts.join(''));
+}
+
+/** Remove a comma that is followed only by white space and a closing `}` or `]`. For text outside strings. */
+function dropTrailingCommas(code) {
+  return code.replace(/,(\s*[}\]])/g, '$1');
 }
 
 /** Format a local plugin folder path as a `file://` URL for OpenCode v2 `plugins[].package`. */
@@ -479,6 +493,11 @@ export async function setUpOpenCode({ env = process.env, source } = {}) {
   }
 
   const updated = withOpenCodePlugin(config, pluginSource);
+  // Nothing to change (setup was run before): do not rewrite the file. A rewrite is plain JSON, so it
+  // would drop the person's comments and formatting for no gain.
+  if (JSON.stringify(updated) === JSON.stringify(config)) {
+    return { state: 'ok', text: `plugin already registered in ${file} (reads your saved key from ~/.constella/credentials.json)`, short: 'plugin installed' };
+  }
   try {
     writeFileAtomic(file, `${JSON.stringify(updated, null, 2)}\n`, modeOf(file, 0o600));
   } catch (err) {
