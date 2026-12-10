@@ -123,24 +123,51 @@ export function detectGitRepo(cwd) {
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 800,
     }).trim();
-    const base = top.split(/[\\/]/).filter(Boolean).pop() || '';
-    return base.toLowerCase();
+    return normalizeGitRemote(top.split(/[\\/]/).filter(Boolean).pop() || '');
   } catch {
     return '';
   }
 }
 
-/** Strip credentials/protocol from a git remote URL into `owner/repo`. */
+const REMOTE_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+const WINDOWS_DRIVE = /^[a-z]:[\\/]/i;
+
+/**
+ * Turn a git remote into the repo name memory is filed under: `owner/repo`, or just the folder name for
+ * a remote that is a local path. This is the hooks' and the CLI's rule (`normalizeRepo` in
+ * scripts/lib/repo.mjs), repeated here because the installed plugin folder cannot import from outside
+ * itself. OpenCode and the other tools then name one repo the same way, and a local path never leaves
+ * the machine. test/opencode-repo-name.test.mjs holds the two in step.
+ */
 export function normalizeGitRemote(raw) {
-  const value = String(raw || '').trim();
-  if (!value) return '';
-  let body = value
-    .replace(/^[a-z][a-z0-9+.-]*:\/\/[^@/]*@/i, '')
-    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
-    .replace(/^[^@\s]+@/, '');
-  body = body.replace(/^[^/:]+(?::\d+)?[:/]/, '');
-  body = body.replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
-  return body.toLowerCase();
+  let s = String(raw ?? '').trim();
+  if (!s) return '';
+  let localPath = false;
+  if (REMOTE_SCHEME.test(s)) {
+    let pathname = '';
+    try {
+      const url = new URL(s);
+      pathname = url.pathname;
+      localPath = url.protocol === 'file:';
+    } catch {
+      pathname = s.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '');
+    }
+    s = pathname;
+  } else if (WINDOWS_DRIVE.test(s) || s.startsWith('/') || s.startsWith('.') || s.startsWith('~')) {
+    localPath = true;
+  } else {
+    // scp-like form: [user@]host:owner/name
+    const scp = s.match(/^(?:[^@\s/]+@)?[^:\s/]+:(?!\/\/)(.+)$/);
+    if (scp) s = scp[1];
+  }
+  s = s.replace(/\\/g, '/').replace(/\/+$/, '').replace(/\.git$/i, '').replace(/^\/+/, '').replace(/\/+$/, '');
+  if (localPath) s = s.split('/').filter(Boolean).pop() || '';
+  try {
+    s = decodeURIComponent(s);
+  } catch {
+    /* keep as is */
+  }
+  return s.toLowerCase();
 }
 
 /** Resolve git top-level directory for `cwd`, or '' outside git. */
