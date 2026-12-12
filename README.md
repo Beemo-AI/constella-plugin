@@ -248,6 +248,21 @@ It saves a decision and a handoff as Claude Code, reads them back like a new ses
 runs the real start hook and `doctor`, then forgets everything it saved. It only uses a made-up repo
 (`constella-e2e/prod-check-<time>`) and never prints the key.
 
+To check that every read path agrees after a replace:
+
+```sh
+CONSTELLA_APP_KEY=... npm run test:live       # a fresh user per trial (recommended)
+CONSTELLA_API_KEY=csk_... npm run test:live   # your own space, a made-up repo per trial
+```
+
+Each trial saves decision A pinned to `api/`, then B with `replaces` set to A, waits until B is visible, and asks
+every read path the same question: recall with repo + files + query, recall with repo + files, recall with a query
+only, search, the list, and the list with `?kind=decision`. On every path B must come back, A must not come back as
+its own item, and B's kind must be `decision` wherever the route shows one. It prints a table (path, trials,
+failed, first problem), forgets what it saved, and never prints the key. `CONSTELLA_READ_PATH_TRIALS` sets the
+number of trials (default 3); `CONSTELLA_API_URL` points it at another server. `npm test` runs the same checks
+against a fake API, with and without the bugs they were written for.
+
 License: MIT (see [LICENSE](LICENSE)).
 
 Privacy policy: https://www.constella.app/legal/privacy-policy
