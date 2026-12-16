@@ -193,3 +193,9 @@ export function callMeTeams({ path = '', ...rest }) {
   const suffix = path ? (path.startsWith('/') ? path : `/${path}`) : '';
   return callMe({ ...rest, path: `/teams${suffix}` });
 }
+
+/** Call one Superagent metadata-only Code Map route (`/platform/v1/me/code-map...`). Never throws. */
+export function callCodeMap({ path = '', client = 'superagent', ...rest }) {
+  const suffix = path ? (path.startsWith('/') ? path : `/${path}`) : '';
+  return callMe({ ...rest, client, path: `/code-map${suffix}` });
+}
