@@ -56,7 +56,8 @@ describe('team repo config (.constella.json) & hooks', () => {
       assert.equal(res.stderr, '');
       assert.equal(api.requests.length, 1);
       assert.deepEqual(api.requests[0].body.arguments, {
-        repo: 'acme/web',
+        mode: 'start',
+        context_repos: ['acme/web'],
         limit: 50,
         scope: 'me+team:t_acme',
       });
@@ -89,7 +90,7 @@ describe('team repo config (.constella.json) & hooks', () => {
       });
       const r1 = await runHook('start', { hook_event_name: 'SessionStart', session_id: 's1', cwd: repo.dir, source: 'startup' }, env);
       assert.equal(r1.code, 0);
-      assert.deepEqual(api.requests[0].body.arguments, { repo: 'bob/side-project', limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', context_repos: ['bob/side-project'], limit: 50, scope: 'me' });
       const parsed1 = JSON.parse(r1.stdout);
       assert.ok(parsed1.systemMessage.includes('Constella memory initialized for bob/side-project (private)'));
       assert.ok(parsed1.hookSpecificOutput.additionalContext.includes('Constella memory initialized for bob/side-project (private)'));
@@ -368,7 +369,7 @@ describe('OpenCode personal mode .constella.json scoping', () => {
       const ev = { sessionId: 's1', system: [] };
       await contextHandler(ev);
       assert.equal(api.requests.length, 2);
-      assert.equal(api.requests[0].body.arguments.repo, 'acme/web');
+      assert.deepEqual(api.requests[0].body.arguments.context_repos, ['acme/web']);
       assert.equal(api.requests[0].body.arguments.scope, 'me+team:t_acme');
       assert.equal(api.requests[1].body.arguments.scope, 'me');
       await plugin.dispose();

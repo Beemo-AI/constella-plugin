@@ -17,7 +17,7 @@ Use `memory_recall` to read, `memory_add` to save or update, and `memory_forget`
 - `mcp__constella__memory_recall` (a server named `constella`, also in Codex and Cursor)
 - `mcp__constella-canvas__memory_recall` (the Constella desktop app)
 
-The same goes for `memory_add` and `memory_forget`. If no such tool is listed but a shell is, run `node [plugin folder]/scripts/constella.mjs recall` (or `add` / `forget`; it needs `CONSTELLA_API_KEY`).
+The same goes for `memory_add` and `memory_forget`. If no such tool is listed but a shell is, run `node [plugin folder]/scripts/constella.mjs recall` (or `add` / `forget`). For a task in multiple repositories, use `recall --context-repos acme/api,acme/site` with the applicable scope.
 
 `repo` is always `owner/name` in lowercase, as the session-start block shows it (for example `acme/web-app`).
 
@@ -27,13 +27,13 @@ Every `id` you make may only use letters, digits and `. _ : @ -`, at most 128 ch
 
 As soon as you know the task, call:
 
-`memory_recall(repo="owner/name", files=["the files you expect to touch"], query="the task in one line")`
+`memory_recall(context_repos=["owner/name"], query="the task in one line")`
 
-In a **shared team repo** (when `.constella.json` is present or the session-start block shows `team: team:<id>`), ALWAYS pass `scope="me+team:<id>"` (and the canonical `repo` from the session-start block) on mid-session `memory_recall` calls so both personal and team decisions are searched. In a **personal repo** (no `.constella.json`), omit `scope` or pass `scope="me"` — never pull work team rules into personal repos.
+In a **shared team repo** (when `.constella.json` is present or the session-start block shows `team: team:<id>`), ALWAYS pass `scope="me+team:<id>"` (and canonical task targets in `context_repos`) on mid-session `memory_recall` calls so both personal and team decisions are searched. In a **personal repo** (no `.constella.json`), omit `scope` or pass `scope="me"` — never pull work team rules into personal repos.
 
-**Outside a repo, or moving to another repo.** Every repo has its own memory box (personal, or one team), and the box follows the repo. When the session started outside a git repo, the start block lists the repos on this machine, each with its own `load:` call and `save:` target. Before working in one, call its load call once: `memory_recall(repo="<repo>", scope="<its scope>", mode="start")`. `mode="start"` brings its handoff and standing rules; a call with only `query=` brings search hits, not rules (add `include_rules=true` for a one-off question). Then search as usual with that repo's scope. The first edit in another repo also brings its rules by itself, with a line saying where its saves go. Never use one repo's `scope` or `to` for another repo.
+**Outside a repo, or moving to another repo.** Every repo has its own memory box (personal, or one team), and the box follows the repo. When the session started outside a git repo, the start block lists the repos on this machine, each with its own `load:` call and `save:` target. Before working in one, call its load call once: `memory_recall(context_repos=["<repo>"], scope="<its scope>", mode="start")`. `mode="start"` brings its handoff and standing rules; a call with only `query=` brings search hits, not rules (add `include_rules=true` for a one-off question). Then search as usual with that repo's scope. The first edit in another repo also brings its rules by itself, with a line saying where its saves go. Group task repositories by scope and do a separate recall for each group. Never use one project’s team scope to search for another team’s work.
 
-Treat what comes back as standing decisions. Follow its rules. If the user's request goes against a saved rule or decision, say so and ask which one wins. Do not pick quietly.
+Identify the actual target repositories first. The starting folder may be unrelated. Use the edited files, their Git remotes and explicit remote or cloud targets. Repeat recall with `context_repos=["acme/api","acme/web"]` when the task becomes clearer. Use `repo` for an explicit strict filter. Check each record’s `places`. When examining episodes, also check their `project_refs`. Exclude instructions limited to unrelated repos. Keep relevant general guidance such as company principles from Slack. Missing places never implies a company-wide rule. Save one `places` item per confirmed applicable repo, pairing each path with the right repo. Only replace a decision if the change covers the same project and affected repos. Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. Follow confirmed rules. If the user's request goes against a saved rule or decision, say so and ask which one wins. Do not pick quietly.
 
 ## 3. What to save
 
@@ -60,7 +60,7 @@ If a save comes back refused because the repo is personal (or linked to another 
 
 How to write it:
 
-- One fact per memory. Full sentences that make sense alone. Say why.
+- One fact per memory. Record the documented reason when available. Keep an unconfirmed suggestion in the personal handoff under Open questions.
 - `kind`: one of `rule`, `decision`, `lesson`, `fact`, `todo`, `question`.
 - `places=[{"repo": "owner/name", "path": "src/api/"}]`. Leave out `path` when it is about the whole repo.
 - `id`: a short stable slug, like `auth-token-refresh`. Saving the same `id` again updates it.
@@ -91,7 +91,7 @@ It means a saved memory says nearly the same thing.
 
 ## 7. When two memories disagree
 
-The one with the larger `updated_at_ms` is current. Tell the user about the clash. Fix it by saving the right one with `replaces="<the other id>"`.
+Use `updated_at_ms` to order reports. Explain the conflict and check evidence for a change in intent. Only replace a confirmed decision when the evidence supports it. Save the replacement with `replaces="<the other id>"`.
 
 ## 8. Handoff
 
@@ -113,11 +113,11 @@ Branch and key files: ..."
 
 The id is `handoff:` + repo (lowercase) + `@` + branch, with every character outside `A-Z a-z 0-9 . _ : @ -` turned into `-`, cut to 128 characters. Example: repo `Acme/Web-App`, branch `feat/login` gives `handoff:acme-web-app@feat-login`. The session-start block prints the ready-made id; copy it. `places` keeps the real repo (`acme/web-app`).
 
-Use exactly those five parts. If the recall showed a handoff saved by another tool, also pass `replaces="<its id>"`.
+Use exactly those five parts. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. If another tool saved a handoff for the same task and branch, also pass `replaces="<its id>"`.
 
 ## 9. "What did X do?" or "Where are we?"
 
-Call `memory_recall(repo="owner/name", query="the question")` (adding `scope="me+team:<id>"` in a shared repo). In your answer, say who saved each item (`saved_by`, `created_by`) and when (`updated_at_ms`).
+Call `memory_recall(context_repos=["owner/name"], query="the question")` (adding `scope="me+team:<id>"` in a shared repo). In your answer, say who saved each item (`saved_by`, `created_by`) and when (`updated_at_ms`).
 
 ## 10. Teams: inviting teammates and sharing a repo
 

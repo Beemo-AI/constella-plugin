@@ -3,7 +3,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { FILE_CAP, START_CAP, ageText, clip, fallbackBlock, fileBlock, handoffId, startBlock } from '../scripts/lib/format.mjs';
+import { FILE_CAP, START_CAP, ageText, clip, fallbackBlock, fileBlock, handoffId, noRepoFallbackBlock, noRepoStartBlock, startBlock } from '../scripts/lib/format.mjs';
+
+import { formatStartBlock, formatFallbackBlock } from '../opencode/format.mjs';
+
+test('startup and fallback prompts distinguish historical code from decisions', () => {
+  const repo = { repo: 'acme/web', branch: 'main', sources: [] };
+  const team = { ...repo, teamBox: 'team:dev' };
+  const folder = { folder: 'work', sources: [] };
+  for (const text of [
+    startBlock(repo), startBlock(team), fallbackBlock(repo), fallbackBlock(team),
+    noRepoStartBlock(folder), noRepoFallbackBlock(folder),
+    formatStartBlock({ sources: [] }).text, formatFallbackBlock(),
+  ]) {
+    assert.ok(text.includes('Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed.'));
+    assert.match(text, /unconfirmed agent suggestions/);
+    assert.match(text, /Resume only a matching task/);
+    assert.match(text, /search by functionality/);
+  }
+});
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -72,11 +90,11 @@ describe('startBlock', () => {
     assert.ok(text.startsWith('Constella memory (repo: acme/widget, branch: main)'));
     assert.ok(at('Last handoff (codex, 3 h ago, id h1):') > 0);
     assert.ok(at('Last handoff') < at('Rules:'));
-    assert.ok(at('Rules:') < at('Decisions and notes for this repo:'));
+    assert.ok(at('Rules:') < at('Decisions and notes:'));
     assert.ok(at('[r1]') > at('Rules:'));
     assert.ok(at('[f1]') > at('Decisions and notes') && at('[f1]') < at('[n1]'));
     assert.ok(text.includes('Goal: ship login\nDone: form\nNext: tests'));
-    assert.ok(text.includes('memory_recall(repo="acme/widget"'));
+    assert.ok(text.includes('memory_recall(context_repos=["acme/widget"]'));
     assert.ok(text.includes('to="me"'));
     assert.ok(text.includes('id="handoff:acme-widget@main"'));
     assert.ok(text.includes('https://www.constella.app/dev/docs'));
@@ -207,4 +225,24 @@ describe('fallbackBlock and fileBlock', () => {
       assert.match(block, /constella:team/);
     }
   });
+});
+
+test('paired repository labels survive startup, handoff, file and OpenCode rendering', () => {
+  const src = {
+    id: 'a', object_kind: 'episode', text: 'Authentication', scope_kind: 'team',
+    places: [{ repo: 'acme/service', path: 'login/' }, { repo: 'acme/site' }],
+    project_refs: ['Acme'],
+  };
+  const sources = [src];
+  const common = { repo: 'acme/service', sources, files: ['login/user.ts'] };
+  for (const text of [startBlock(common), noRepoStartBlock(common), fileBlock(common), formatStartBlock({sources}).text,
+    startBlock({...common, sources:[{...src,tier:'handoff'}]})]) {
+    assert.match(text, /Repos acme\/service:login\/, acme\/site/);
+    assert.match(text, /Project Acme/);
+  }
+  const links = startBlock({repo: 'acme/service', sources:[{id:'s',text:'Slack guidelines'}]});
+  assert.match(links, /Slack guidelines/);
+  assert.match(links, /context_repos/);
+  assert.match(links, /general principles from Slack/);
+  assert.doesNotMatch(links, /Decisions and notes for this repo/);
 });

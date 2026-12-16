@@ -1,3 +1,5 @@
+import { repoBadge, REPO_GUIDANCE } from './relevance.mjs';
+
 // Compact, prompt-cache-safe formatting for OpenCode v2 context injection.
 //
 // Design rules:
@@ -55,7 +57,7 @@ function whoSaved(src) {
 }
 
 function scopeBadge(src) {
-  const s = oneLine(src?.scope || src?.box_label || src?.reach || '');
+  const s = oneLine(src?.scope_label || src?.scope_kind || src?.scope || src?.box_label || src?.reach || '');
   if (!s) return '';
   if (s === 'me' || s === 'personal') return 'personal';
   return s.slice(0, 32);
@@ -65,9 +67,9 @@ function titleAndText(src, textMax) {
   const title = clip(src?.title, TITLE_CUT);
   const text = clip(src?.text, textMax);
   if (title && text && !text.toLowerCase().startsWith(title.replace(/…$/, '').toLowerCase())) {
-    return `${title}: ${text}`;
+    return repoBadge(src) + `${title}: ${text}`;
   }
-  return text || title || '(no text)';
+  return repoBadge(src) + (text || title || '(no text)');
 }
 
 function cleanSources(sources) {
@@ -102,6 +104,8 @@ class BudgetLines {
   }
 }
 
+const CODING_GUIDANCE = '- ' + REPO_GUIDANCE + ' For coding work, check the task and branch before resuming. Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. Save personal handoffs with the starting state, changes, checks, next step and open questions.';
+
 const BUILD_DOCS_GUIDANCE =
   '- Integrating Constella into an app, code, custom agents, or API is separate from tracking memories across coding agents here (you) and collaborating with teammates — refer to https://www.constella.app/dev/docs (index: https://www.constella.app/dev/docs/llms.txt).';
 
@@ -127,6 +131,7 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     '- Call `constella_save` to save durable rules, decisions, preferences, or a session handoff. Use `scope="me"` for personal notes and `scope="workspace"` ONLY for facts meant for the whole team.',
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
+    CODING_GUIDANCE,
     BUILD_DOCS_GUIDANCE,
   ];
   if (recallMode === 'every_turn') {
@@ -152,7 +157,7 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
 
   if (handoffs.length) {
     const h = handoffs[0];
-    const meta = [scopeBadge(h), whoSaved(h)].filter(Boolean).join(' · ');
+    const meta = [scopeBadge(h), repoBadge(h).trim(), whoSaved(h)].filter(Boolean).join(' · ');
     const lines = ['', `## Last Handoff${meta ? ` (${meta})` : ''} [id:${h.id}]`, clipLines(h.text || h.title, HANDOFF_CUT)];
     if (filler.add(lines)) shownIds.add(h.id);
   }
@@ -221,6 +226,7 @@ export function formatFallbackBlock({ workspaceId = '' } = {}) {
     '- Call `constella_save` to save durable rules, decisions, preferences, or handoffs (`scope="me"` for personal, `scope="workspace"` only when shared with the team).',
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
+    CODING_GUIDANCE,
     BUILD_DOCS_GUIDANCE,
     '</constella-memory>',
   ].join('\n');
@@ -236,7 +242,7 @@ export function formatTurnRecallBlock(result, { skipIds = new Set(), label = 'Tu
 
   const header = [`<constella-turn-recall>`, `${oneLine(label)}:`];
   const footer = ['</constella-turn-recall>'];
-  const filler = new BudgetLines(Math.max(200, TURN_CAP - 80));
+  const filler = new BudgetLines(TURN_CAP - header.join('\n').length - footer.join('\n').length - 2);
   const addedIds = [];
 
   for (const src of sources.slice(0, 6)) {
