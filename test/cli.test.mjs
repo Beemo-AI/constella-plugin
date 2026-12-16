@@ -45,11 +45,19 @@ describe('constella CLI', () => {
     assert.deepEqual(req.body, { arguments: { repo: 'acme/widget', query: 'login flow', files: ['src/a.ts', 'src/b.ts'] } });
   });
 
+  test('recall: explicit task repositories override local checkout and preserve general matches', async () => {
+    const result = await cli(api, ['recall', '--context-repos', 'Other/API,other/site', '--query', 'login']);
+    assert.equal(result.code, 0, result.stdout);
+    assert.deepEqual(api.requests.at(-1).body.arguments, { context_repos: ['other/api', 'other/site'], scope: 'me', query: 'login' });
+    const bad = await cli(api, ['recall', '--context-repos', 'other/api', '--repo', 'other/site']);
+    assert.equal(bad.code, 2);
+  });
+
   test('recall: --repo is normalized, --client is sent', async () => {
     await cli(api, ['recall', '--repo', 'https://github.com/Other/Thing.git', '--client', 'my-ci']);
     const req = api.requests.at(-1);
     assert.equal(req.headers['x-constella-client'], 'my-ci');
-    assert.deepEqual(req.body.arguments, { repo: 'other/thing' });
+    assert.deepEqual(req.body.arguments, { repo: 'other/thing', mode: 'start' });
   });
 
   test('add: kind, id, place with path, replaces, to', async () => {

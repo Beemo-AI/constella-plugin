@@ -96,7 +96,7 @@ describe('start (SessionStart)', () => {
       assert.equal(req.headers.authorization, `Bearer ${FAKE_KEY}`);
       assert.equal(req.headers['x-constella-client'], 'claude-code');
       assert.equal(req.headers['content-type'], 'application/json');
-      assert.deepEqual(req.body, { arguments: { repo: 'acme/widget', limit: 50, scope: 'me' } });
+      assert.deepEqual(req.body, { arguments: { mode: 'start', context_repos: ['acme/widget'], limit: 50, scope: 'me' } });
     } finally {
       await api.close();
     }
@@ -246,7 +246,7 @@ describe('file (PreToolUse)', () => {
       assert.ok(!text.includes('[r9]') && !text.includes('[n9]'));
       assert.ok(text.length <= 1500);
       assert.equal(api.requests.length, 1);
-      assert.deepEqual(api.requests[0].body, { arguments: { repo: 'acme/widget', files: ['src/api/users.ts'], limit: 6, scope: 'me' } });
+      assert.deepEqual(api.requests[0].body, { arguments: { mode: 'start', repo: 'acme/widget', files: ['src/api/users.ts'], limit: 6, scope: 'me' } });
 
       const sameFolder = await runHook('file', edit('src/api/other.ts'), env);
       assertQuiet(sameFolder);

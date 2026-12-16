@@ -162,7 +162,15 @@ The AI also sends the memories it chooses to save, with `memory_add`.
 
 `constella setup` also sends the email you use for Claude Code (read from `~/.claude.json`) to Constella's sign-in page, only to fill in the email box. Pass `--email ""` to leave it out.
 
-Never sent: file contents, your prompts, the session transcript, the branch name (it only shows up locally, in the text the AI sees), or the key anywhere except the `Authorization` header.
+The startup and file hooks do not upload the transcript. The key goes only in the Authorization header.
+
+## Save a conversation manually
+
+In an active Claude Code session, run `/constella:generate-memory`. In Codex, invoke `$constella:generate-memory` or select the generate-memory skill as a standalone request. The command sends earlier visible user and assistant text from the current local transcript as a personal snapshot. System messages, hidden reasoning and raw tool calls are excluded. Any code or sensitive information in ordinary chat text can still be included. Common credential patterns stop upload, but detection is incomplete. Avoid saving sensitive conversations.
+
+The skill runs `constella generate-memory` with one `--repo owner/name` per confirmed repository. A remote target is fine. No repository is inferred from the current directory for uploads. You need a personal key, a supported local session log, and access to the new memory engine. The command stops if it cannot verify the session and invocation.
+
+To share that snapshot, give the share-memory skill the specific episode UUID and team ID, or run `constella share-memory --id EPISODE_UUID --team TEAM_ID`. This gives that team access to the captured conversation. Append `--revoke` to revoke access. Future messages require another snapshot. The separate OpenCode platform integration keeps its own upload settings.
 
 ## What is stored where
 

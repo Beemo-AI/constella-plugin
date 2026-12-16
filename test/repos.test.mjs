@@ -264,11 +264,11 @@ describe('session start with other repos', () => {
       assert.ok(text.includes('[r1]'));
       // Team repo: its own scope and save target.
       assert.ok(text.includes(`- acme/backend (team Acme; folder ${ws.backend}): Acme API server.`), text);
-      assert.ok(text.includes(`load: memory_recall(repo="acme/backend", scope="me+${TEAM_A}", mode="start") · save: to="${TEAM_A}"`));
+      assert.ok(text.includes(`load: memory_recall(context_repos=["acme/backend"], scope="me+${TEAM_A}", mode="start") · save: to="${TEAM_A}"`));
       // The other team's repo: its own box, not team A's.
-      assert.ok(text.includes(`load: memory_recall(repo="client/site", scope="me+${TEAM_B}", mode="start") · save: to="${TEAM_B}"`));
+      assert.ok(text.includes(`load: memory_recall(context_repos=["client/site"], scope="me+${TEAM_B}", mode="start") · save: to="${TEAM_B}"`));
       // Personal repo: no scope, saves to me.
-      assert.ok(text.includes('load: memory_recall(repo="me/my-site", mode="start") · save: to="me"'));
+      assert.ok(text.includes('load: memory_recall(context_repos=["me/my-site"], mode="start") · save: to="me"'));
       assert.ok(text.length <= 10000);
       // The scan was recorded for next time, without any box.
       assert.deepEqual(Object.keys(loadRepos(env).repos).sort(), ['acme/backend', 'acme/web', 'client/site', 'me/my-site']);
@@ -284,7 +284,7 @@ describe('session start with other repos', () => {
     const res = await runHook('start', session(ws.parent, 'SessionStart', { source: 'startup' }), env);
     const text = contextOf(res.stdout);
     assert.ok(text.includes('were not loaded automatically'));
-    assert.ok(text.includes('load: memory_recall(repo="me/my-site", mode="start") · save: to="me"'));
+    assert.ok(text.includes('load: memory_recall(context_repos=["me/my-site"], mode="start") · save: to="me"'));
   });
 
   test('inside a team repo: only repos of the SAME team are listed', async () => {
@@ -318,7 +318,7 @@ describe('session start with other repos', () => {
       assert.ok(!text.includes('acme/'), 'no work repo names in a personal session');
       assert.ok(!text.includes('client/'));
       assert.ok(!text.includes('team:'));
-      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'me/my-site', limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['me/my-site'], limit: 50, scope: 'me' });
     } finally {
       await api.close();
     }
@@ -334,7 +334,7 @@ describe('session start with other repos', () => {
       const res = await runHook('start', session(clone, 'SessionStart', { source: 'startup' }), env);
       const text = contextOf(res.stdout);
       assert.ok(text.includes(`acme/backend is linked to team Acme in another folder (${ws.backend})`), text);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'acme/backend', limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['acme/backend'], limit: 50, scope: 'me' });
     } finally {
       await api.close();
     }
@@ -364,12 +364,12 @@ describe('editing a file in another repo', () => {
 
       // Same repo as the session: the usual file call.
       await runHook('file', edit(path.join(ws.personal, 'src', 'a.md')), env);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'me/my-site', files: ['src/a.md'], limit: 6, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['src/a.md'], limit: 6, scope: 'me' });
 
       // First edit in the team backend, from a session that started in a personal repo.
       const first = await runHook('file', edit(path.join(ws.backend, 'core', 'auth', 'x.py')), env);
       assert.equal(first.code, 0);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'acme/backend', files: ['core/auth/x.py'], limit: 25, scope: `me+${TEAM_A}` });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['core/auth/x.py'], limit: 25, scope: `me+${TEAM_A}` });
       const text = contextOf(first.stdout);
       assert.ok(text.startsWith('Constella memory for acme/backend (team Acme)'), text);
       assert.ok(text.includes(`Saves about acme/backend go to to="${TEAM_A}"`));
@@ -381,7 +381,7 @@ describe('editing a file in another repo', () => {
       await runHook('file', edit(path.join(ws.backend, 'core', 'auth', 'y.py')), env);
       assert.equal(api.requests.length, calls);
       const second = await runHook('file', edit(path.join(ws.backend, 'products', 'billing', 'y.py')), env);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'acme/backend', files: ['products/billing/y.py'], limit: 6, scope: `me+${TEAM_A}` });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['products/billing/y.py'], limit: 6, scope: `me+${TEAM_A}` });
       const text2 = contextOf(second.stdout);
       assert.ok(text2.includes('[fb2]') && !text2.includes('[rb]'));
     } finally {
@@ -397,7 +397,7 @@ describe('editing a file in another repo', () => {
       const start = session(ws.parent, 'SessionStart', { source: 'startup' });
       await runHook('start', start, env);
       const res = await runHook('file', { ...start, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(ws.personal, 'new', 'page.md'), content: '' } }, env);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { repo: 'me/my-site', files: ['new/page.md'], limit: 25, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['new/page.md'], limit: 25, scope: 'me' });
       const text = contextOf(res.stdout);
       assert.ok(text.includes('Constella memory for me/my-site (personal)'));
       assert.ok(text.includes('Saves about me/my-site go to to="me"'));

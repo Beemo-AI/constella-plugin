@@ -20,6 +20,7 @@
 // Exit codes: 0 ok, 1 the call failed (or a doctor check failed), 2 wrong usage or no key, 3 setup is still
 // waiting for the browser sign-in (run it again). The key is never printed.
 
+import { implicitRepo } from '../opencode/relevance.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { apiBase, apiKey, callMeTeams, callTool, resolveRepoScope, saveTo } from './lib/api.mjs';
@@ -43,12 +44,14 @@ const USAGE = `Constella memory from the command line.
   constella logout  (forget the key saved on this computer)
   constella where   (prints this folder's repo, branch, handoff id and .constella.json binding; needs no key)
   constella doctor  (checks the setup: node, repo, key, api; plain lines, not JSON; exit 1 if one fails)
-  constella recall  [--repo owner/name] [--query "..."] [--files a.ts,b.ts] [--scope me|me+team:<id>|all] [--limit 8]
+  constella recall  [--repo owner/name | --context-repos org/api,org/web] [--query "..."] [--files a.ts,b.ts] [--scope me|me+team:<id>|all] [--limit 8]
   constella add     --text "..." [--kind rule|decision|lesson|fact|todo|question] [--id slug]
                     [--repo owner/name] [--path src/x.ts] [--replaces <id>] [--to me|team:<id>] [--title "..."]
   constella forget  --id <id> [--to me|team:<id>] [--because "..."]
   constella handoff --text "Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ..."
                     [--repo owner/name] [--branch name] [--replaces <id>] [--to me]
+  constella generate-memory  [--repo owner/name ...]  (personal snapshot from the current session only)
+  constella share-memory     --id EPISODE_UUID --team TEAM_ID [--revoke]
   constella team    list
                     create --name "<Team Name>"
                     invite <email> [--team <id>] [--team-name "<Team Name>"] [--write-config]
@@ -65,7 +68,7 @@ CONSTELLA_API_URL changes the server (default https://api.constella.app).
 const FLAGS = new Set([
   'repo', 'branch', 'query', 'files', 'limit', 'text', 'kind', 'id', 'path', 'replaces', 'to', 'title', 'because',
   'client', 'wait', 'email', 'only', 'no-open', 'join', 'scope', 'team', 'team-name', 'name', 'save-to',
-  'write-config', 'file', 'plain',
+  'write-config', 'file', 'plain', 'context-repos',
 ]);
 const SWITCHES = new Set(['no-open', 'write-config', 'plain']); // flags that take no value
 
@@ -137,12 +140,21 @@ async function buildCall(parsed, env = process.env) {
     const info = await repoInfo(flags);
     const resolved = resolveRepoScope({ env, repoConfig: info._config, detectedRepo: info.repo });
     const args = {};
-    if (info.repo) args.repo = info.repo;
+    if ('context-repos' in flags) {
+      if (flags.repo || flags.files) return { error: '--context-repos cannot be combined with --repo or --files' };
+      const targets = [...new Set(list(flags['context-repos']).map(normalizeRepo))];
+      if (!targets.length || targets.some(r => !implicitRepo(r).context_repos)) return { error: 'Use owner/name for each task repository' };
+      args.context_repos = targets;
+      // A different project's search must never inherit the starting checkout's team.
+      if (targets.some(r => r !== info.repo)) args.scope = 'me';
+    } else if (info.repo && (flags.repo || flags.files)) args.repo = info.repo;
+    else Object.assign(args, implicitRepo(info.repo));
+    if (!flags.query) args.mode = 'start';
     if (flags.query) args.query = flags.query;
     if (flags.files) args.files = list(flags.files);
     if (flags.limit) args.limit = Math.max(1, Math.min(50, Number(flags.limit) || 8));
     if (flags.scope) args.scope = flags.scope;
-    else if (info._config) args.scope = resolved.recallScope;
+    else if (info._config && !args.scope) args.scope = resolved.recallScope;
     return { name: 'memory_recall', args };
   }
   if (command === 'add' || command === 'handoff') {
@@ -348,6 +360,13 @@ function print(value) {
 }
 
 async function main() {
+  const [command, ...argv] = process.argv.slice(2);
+  if (['generate-memory', 'share-memory'].includes(command) && !argv.includes('--help')) {
+    const { runSnapshot } = await import('./lib/snapshots.mjs');
+    const result = await runSnapshot(command, argv);
+    print(result);
+    return result.ok ? 0 : 1;
+  }
   const parsed = parseArgs(process.argv.slice(2));
   // Bare `constella` at a keyboard starts setup. Without one it prints the usage, as before.
   if (!parsed.command && !parsed.error && !parsed.help && canGuide({ flags: parsed.flags })) parsed.command = 'setup';
