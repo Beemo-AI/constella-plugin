@@ -1,3 +1,5 @@
+import { repoBadge, REPO_GUIDANCE } from '../../opencode/relevance.mjs';
+
 // The text the hooks put in front of the AI. Short, plain, and always under a hard character cap.
 
 export const START_CAP = 10000;
@@ -79,9 +81,10 @@ function whoSaved(src) {
 /** "title: text" without saying the same words twice. */
 function titleAndText(src, textMax) {
   const title = clip(src.title, TITLE_CUT);
+  const badge = repoBadge(src);
   const text = clip(src.text, textMax);
-  if (title && text && !text.toLowerCase().startsWith(title.replace(/…$/, '').toLowerCase())) return `${title}: ${text}`;
-  return text || title || '(no text)';
+  if (title && text && !text.toLowerCase().startsWith(title.replace(/…$/, '').toLowerCase())) return badge + `${title}: ${text}`;
+  return badge + (text || title || '(no text)');
 }
 
 /** Keep sources that are objects with an id, first copy of each id only. */
@@ -142,12 +145,14 @@ export function compactLine(repo, branch) {
 
 function scopeTag(src, showScope) {
   if (!showScope) return '';
-  const raw = oneLine(src.box || src.box_label || src.scope || '');
+  const raw = oneLine(src.scope_kind || src.box || src.box_label || src.scope || '');
   if (!raw) return '';
   const low = raw.toLowerCase();
   if (low === 'me' || low === 'personal') return '[personal] ';
   return `[team] `;
 }
+
+const CODING_GUIDANCE = REPO_GUIDANCE + ' Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. In Done, include the initial state, what changed and what you verified. Keep untested work explicit.';
 
 const BUILD_DOCS_LINE =
   'Integrating Constella into an app, code, custom agents, or API is separate from tracking memories across coding agents here (you) and collaborating with teammates — refer to https://www.constella.app/dev/docs (index: https://www.constella.app/dev/docs/llms.txt).';
@@ -159,14 +164,16 @@ function howToUse(repo, branch, saveTo, { recallScope = '', teamBox = '' } = {})
   if (teamBox) {
     const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
     return [
-      `How to use: recall more with memory_recall(repo="${r}", scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., places=[{"repo": "${r}", "path": "..."}], to="${to}"). Keep personal preferences and notes to self in to="me". ${userMemRule}`,
+      `How to use: recall more with memory_recall(context_repos=["${r}"], scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., places=[{"repo": "${r}", "path": "..."}], to="${to}"). Keep personal preferences and notes to self in to="me". ${userMemRule}`,
       `Before stopping or switching tools, save a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me") (pass to="${to}" only if asked to share with the team).`,
+      CODING_GUIDANCE,
       BUILD_DOCS_LINE,
     ].join('\n');
   }
   return [
-    `How to use: recall more with memory_recall(repo="${r}", query="..."). Save decisions with memory_add(kind="decision", text="...", places=[{"repo": "${r}", "path": "..."}], to="${to}"). ${userMemRule}`,
-    `Before stopping or switching tools, save a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="${to}"). If the last handoff came from another tool, also pass replaces=<its id>.`,
+    `How to use: recall more with memory_recall(context_repos=["${r}"], query="..."). Save decisions with memory_add(kind="decision", text="...", places=[{"repo": "${r}", "path": "..."}], to="${to}"). ${userMemRule}`,
+    `Before stopping or switching tools, save a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="${to}"). If another tool saved the same task on this branch, also pass replaces=<its id>.`,
+    CODING_GUIDANCE,
     BUILD_DOCS_LINE,
   ].join('\n');
 }
@@ -225,11 +232,11 @@ export function startBlock({
     .map(({ s }) => s);
 
   if (handoff) {
-    const about = [scopeTag(handoff, showScope).trim().replace(/^\[|\]$/g, ''), whoSaved(handoff), ageText(whenMs(handoff), now), `id ${handoff.id}`].filter(Boolean).join(', ');
+    const about = [scopeTag(handoff, showScope).trim().replace(/^\[|\]$/g, ''), whoSaved(handoff), ageText(whenMs(handoff), now), repoBadge(handoff).trim(), `id ${handoff.id}`].filter(Boolean).join(', ');
     const text = clipLines(handoff.text || handoff.title, HANDOFF_CUT);
     fill.add([`Last handoff (${about}): ${text}`]);
   }
-  for (const [heading, items] of [['Rules:', rules], ['Decisions and notes for this repo:', notes]]) {
+  for (const [heading, items] of [['Rules:', rules], ['Decisions and notes:', notes]]) {
     let first = true;
     for (const src of items) {
       // Name the tool that saved it, so the reader knows whose decision it is before changing it.
@@ -249,7 +256,7 @@ export function startBlock({
   out.push(...fill.lines);
   if (fill.dropped) {
     const scopeArg = teamBox ? `, scope="${safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`)}"` : '';
-    out.push(`(${fill.dropped} more not shown here; memory_recall(repo="${safeName(repo, 'owner/name')}"${scopeArg}) lists them.)`);
+    out.push(`(${fill.dropped} more not shown here; memory_recall(context_repos=["${safeName(repo, 'owner/name')}"]${scopeArg}, mode="start") lists them.)`);
   }
   out.push(...tail);
   out.push(footer);
@@ -271,10 +278,10 @@ export function boxLabel(box) {
   return box.teamName ? `team ${safeName(box.teamName, box.team)}` : safeName(box.team, 'team');
 }
 
-/** The call that loads a repo's handoff and standing rules: memory_recall(repo=..., [scope=...,] mode="start"). */
+/** The call that loads a repo's handoff and standing rules: memory_recall(context_repos=[...], [scope=...,] mode="start"). */
 export function loadCall(repo, box) {
   const scope = box && box.shared ? `, scope="${safeName(box.recallScope, 'me')}"` : '';
-  return `memory_recall(repo="${safeName(repo, 'owner/name')}"${scope}, mode="start")`;
+  return `memory_recall(context_repos=["${safeName(repo, 'owner/name')}"]${scope}, mode="start")`;
 }
 
 /** Where saves about a repo go: its .constella.json save target for a team repo, else "me". */
@@ -346,11 +353,12 @@ export function noRepoStartBlock({
     LIST_CAP_NO_REPO,
     { withSave: true },
   );
-  if (!list.length) list.push('No repos seen on this machine yet. When the user names one, open it (cd) or ask for its owner/name, then load it with memory_recall(repo="owner/name", mode="start").');
+  if (!list.length) list.push('No repos seen on this machine yet. Use verified local or remote targets. Load them with memory_recall(context_repos=["owner/name"], mode="start").');
   const userMemRule = 'When the user says "remember", "forget", "update", etc. about something not implementation-related, log/update/forget it in Constella (memory_add, replaces=<id>, or memory_forget). For Constella teams/invites, use the constella:team skill.';
   const footer = [
-    `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(repo=..., query="...") and that repo's scope. Save a decision about a repo with places=[{"repo": "<repo>", "path": "..."}] and THAT repo's save target. Memories not about one repo go to to="me". ${userMemRule}`,
+    `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(context_repos=[...], query="...") and that repo's scope. Save a decision about a repo with places=[{"repo": "<repo>", "path": "..."}] and THAT repo's save target. Memories not about one repo go to to="me". ${userMemRule}`,
     'Before stopping or switching tools, save a handoff for each repo you changed: memory_add(kind="handoff", id="handoff:<repo with / turned into ->@<branch>", places=[{"repo": "<repo>"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me").',
+    CODING_GUIDANCE,
     BUILD_DOCS_LINE,
   ].join('\n');
   const extra = compact ? 'Context was just compacted. If a handoff for this work is not saved yet, save one now (see below).' : '';
@@ -363,7 +371,7 @@ export function noRepoStartBlock({
   const notes = items.filter((s) => s.tier !== 'rule' && s.tier !== 'handoff');
   const showScope = Boolean(box && box.shared);
   if (handoff) {
-    const about = [whoSaved(handoff), ageText(whenMs(handoff), now), `id ${handoff.id}`].filter(Boolean).join(', ');
+    const about = [whoSaved(handoff), ageText(whenMs(handoff), now), repoBadge(handoff).trim(), `id ${handoff.id}`].filter(Boolean).join(', ');
     fill.add([`Last handoff (${about}): ${clipLines(handoff.text || handoff.title, HANDOFF_CUT)}`]);
   }
   for (const [heading, group] of [['Rules:', rules], ['Recent decisions and notes:', notes]]) {
@@ -390,7 +398,7 @@ export function noRepoFallbackBlock({ folder, rows = [] }) {
   lines.push(
     ...repoSection('Repos on this machine (each has its own memory box; use ITS load call and ITS save target):', rows, LIST_CAP_NO_REPO, { withSave: true }),
   );
-  lines.push(BUILD_DOCS_LINE);
+  lines.push(`${CODING_GUIDANCE} ${BUILD_DOCS_LINE}`);
   return lines.join('\n');
 }
 
@@ -415,7 +423,7 @@ export function crossRepoBlock({ repo, box, files, sources, now = Date.now(), ca
     .sort((a, b) => rank(a.s) - rank(b.s) || a.i - b.i)
     .map(({ s }) => s);
   if (handoff) {
-    const about = [whoSaved(handoff), ageText(whenMs(handoff), now), `id ${handoff.id}`].filter(Boolean).join(', ');
+    const about = [whoSaved(handoff), ageText(whenMs(handoff), now), repoBadge(handoff).trim(), `id ${handoff.id}`].filter(Boolean).join(', ');
     fill.add([`Last handoff (${about}): ${clipLines(handoff.text || handoff.title, 500)}`]);
   }
   const where = files.length === 1 ? `${files[0]} and this repo` : 'these files and this repo';
@@ -452,17 +460,17 @@ export function fallbackBlock({
   if (teamBox) {
     const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
     const to = safeName(saveTo || teamBox, teamBox);
-    lines.push(`Before starting, call memory_recall(repo="${r}", scope="${scope}", files=[the files you expect to touch]) to load them.`);
+    lines.push(`Before starting, call memory_recall(repo="${r}", scope="${scope}", files=[the files you expect to touch], mode="start") to load them.`);
     lines.push(
       `Save shared codebase decisions with memory_add(..., places=[{"repo": "${r}"}], to="${to}") (keep personal preferences in to="me"), and before stopping or switching tools a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me"). ${userMemRule}`,
     );
   } else {
-    lines.push(`Before starting, call memory_recall(repo="${r}", files=[the files you expect to touch]) to load them.`);
+    lines.push(`Before starting, call memory_recall(repo="${r}", files=[the files you expect to touch], mode="start") to load them.`);
     lines.push(
       `Save new decisions with memory_add(..., places=[{"repo": "${r}"}]), and before stopping or switching tools a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files"). ${userMemRule}`,
     );
   }
-  lines.push(BUILD_DOCS_LINE);
+  lines.push(`${CODING_GUIDANCE} ${BUILD_DOCS_LINE}`);
   if (compact) lines.push(compactLine(repo, branch));
   return lines.join('\n');
 }
@@ -488,7 +496,7 @@ export function fileBlock({ files, repo, sources, now = Date.now(), cap = FILE_C
 /** What the PreCompact hook asks the summary to keep. */
 export function compactInstructions() {
   return [
-    'In the summary, keep: the decisions made and why, what is done, what is next, the open questions, and the branch and key files.',
+    'In the summary, keep: the decisions made and why, what is done, what is next, the open questions, and the branch, affected repos and key files for each decision.',
     'Also say whether a Constella handoff (memory_add with kind="handoff") was saved for this work yet.',
   ].join('\n');
 }

@@ -17,6 +17,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { implicitRepo } from '../opencode/relevance.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { apiBase, apiKey, callCodeMap, callTool, resolveRepoScope } from './lib/api.mjs';
@@ -138,7 +139,7 @@ async function runStart({ env, input, host, started, budget }) {
     key,
     client: host,
     name: 'memory_recall',
-    args: { repo: resolved.repo, limit: 50, scope: resolved.recallScope },
+    args: { mode: 'start', ...implicitRepo(resolved.repo), limit: 50, scope: resolved.recallScope },
     timeoutMs: remaining(started, budget),
   });
   // Outside contributor cloned a team repo: fall back cleanly to personal memory and cache the denial for 1 hour.
@@ -153,7 +154,7 @@ async function runStart({ env, input, host, started, budget }) {
       key,
       client: host,
       name: 'memory_recall',
-      args: { repo: resolved.repo, limit: 50, scope: 'me' },
+      args: { mode: 'start', ...implicitRepo(resolved.repo), limit: 50, scope: 'me' },
       timeoutMs: remaining(started, budget),
     });
   }
@@ -268,7 +269,7 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact 
   }
   const base = apiBase(env);
   const args = { mode: 'start', limit: 50, scope: resolved.recallScope };
-  if (resolved.repo) args.repo = resolved.repo;
+  Object.assign(args, implicitRepo(resolved.repo));
   let res = await callTool({ base, key, client: host, name: 'memory_recall', args, timeoutMs: remaining(started, budget) });
   let current = box;
   if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
@@ -401,9 +402,7 @@ async function runFile({ env, input, host, started, budget }) {
         graphNeighbors = { files: gn.neighborFiles, concepts: gn.concepts };
       }
     }
-    const args = loaded
-      ? { repo: resolved.repo, files: asked, limit: 6, scope: resolved.recallScope, ...(graphNeighbors ? { graph_neighbors: graphNeighbors } : {}) }
-      : { repo: resolved.repo, files: asked, limit: 25, scope: resolved.recallScope, ...(graphNeighbors ? { graph_neighbors: graphNeighbors } : {}) };
+    const args = { mode: 'start', repo: resolved.repo, files: asked, limit: loaded ? 6 : 25, scope: resolved.recallScope, ...(graphNeighbors ? { graph_neighbors: graphNeighbors } : {}) };
     let res = await callTool({ base, key, client: host, name: 'memory_recall', args, timeoutMs: remaining(started, budget) });
     if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
       rememberTeamAccessDenied(env, resolved.team);
@@ -418,7 +417,7 @@ async function runFile({ env, input, host, started, budget }) {
     const unseen = sources.filter((s) => s && s.id != null && !state.shown.has(String(s.id)));
     let text = '';
     if (loaded) {
-      const items = unseen.filter((s) => s.tier === 'file');
+      const items = unseen.filter((s) => s.tier === 'file' || (!s.tier && s.object_kind));
       if (items.length) text = fileBlock({ files: asked, repo: resolved.repo, sources: items });
     } else {
       const box = { ...resolved, teamName: repoConfig && resolved.shared ? repoConfig.teamName : '' };

@@ -145,7 +145,7 @@ export async function callTool({ base, key, client, name, args, timeoutMs = 1000
  * Call one of the person's own routes (`/platform/v1/me<path>`). Never throws.
  * Returns { ok, status, data, code, message, detail, error }.
  */
-export async function callMe({ base, key, client = 'agents', method = 'GET', path = '', body = null, timeoutMs = 15000 }) {
+export async function callMe({ base, key, client = 'agents', method = 'GET', path = '', body = null, redirect = 'follow', timeoutMs = 15000 }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, Math.floor(timeoutMs)));
   try {
@@ -156,7 +156,7 @@ export async function callMe({ base, key, client = 'agents', method = 'GET', pat
       'x-constella-client': clientName(client),
       'user-agent': `constella-agent-plugin/${VERSION}`,
     };
-    const init = { method, headers, signal: controller.signal };
+    const init = { method, headers, redirect, signal: controller.signal };
     if (body !== null && method !== 'GET') {
       headers['content-type'] = 'application/json';
       init.body = JSON.stringify(body);

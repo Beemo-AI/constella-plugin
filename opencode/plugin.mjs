@@ -16,6 +16,7 @@
 //   `uploadMode="incremental"` for multi-hour sessions (`chunk_seq: 1, 2, ...` on `session.idle`).
 //   Pass `beforeUpload(payload)` to run a custom PII/secret scrubber before anything leaves OpenCode.
 
+import { implicitRepo } from './relevance.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -134,6 +135,8 @@ export function detectGitRepo(cwd) {
 export function normalizeGitRemote(raw) {
   const value = String(raw || '').trim();
   if (!value) return '';
+  // Local origins can contain private absolute paths. Never send them as repo names.
+  if (/^(?:file:|[./~]|[a-z]:[\\/]|\\)/i.test(value)) return '';
   let body = value
     .replace(/^[a-z][a-z0-9+.-]*:\/\/[^@/]*@/i, '')
     .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
@@ -286,9 +289,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       // 50 seats, not the server default 8: rules and pinned notes no longer crowd out the compact index.
       limit: 50,
     };
-    if (detectedRepo) {
-      recallArgs.repo = detectedRepo;
-    }
+    Object.assign(recallArgs, implicitRepo(detectedRepo));
     if (config.defaultPlaces.length) {
       recallArgs.places = config.defaultPlaces;
     }
@@ -355,6 +356,8 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           type: 'object',
           properties: {
             query: { type: 'string', description: 'What to search for.' },
+            context_repos: { type: 'array', items: {type: 'string'}, description: 'Actual task repositories, including remote projects. Pass [] to clear inferred context. Re-run when the task changes.' },
+            repo: { type: 'string', description: 'Only when the user wants to restrict results to one repository. The detected repo already guides ranking.' },
             scope: {
               type: 'string',
               enum: ['all', 'me', 'workspace'],
@@ -380,9 +383,15 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
             query: String(input?.query || '').trim(),
             scope: resolveRecallScope(input?.scope || '', activeConfig()),
           };
-          if (detectedRepo) args.repo = detectedRepo;
+          const requestedRepo = String(input?.repo || '').trim();
+          if (requestedRepo) args.repo = requestedRepo;
+          else if (Array.isArray(input?.context_repos)) {
+            if (input.context_repos.length) args.context_repos = input.context_repos;
+          } else if (!Array.isArray(input?.places) || !input.places.some(p => p?.repo)) {
+            Object.assign(args, implicitRepo(detectedRepo));
+          }
           if (Array.isArray(input?.places) && input.places.length) args.places = input.places;
-          else if (config.defaultPlaces.length) args.places = config.defaultPlaces;
+          else if (!requestedRepo && !Array.isArray(input?.context_repos) && config.defaultPlaces.length) args.places = config.defaultPlaces;
           if (Array.isArray(input?.kinds) && input.kinds.length) args.kinds = input.kinds;
           if (Number.isInteger(input?.limit)) args.limit = input.limit;
 
@@ -450,7 +459,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
             },
             places: {
               type: 'array',
-              description: 'Optional code places ({repo, path, function_name}) or non-code places ({kind, key} such as role, client, task, topic).',
+              description: 'Pass [] for general guidance. One code place per applicable repository ({repo, path, function_name}) or non-code places ({kind, key} such as role, client, task, topic).',
               items: { type: 'object' },
             },
             tags: { type: 'array', items: { type: 'string' } },
@@ -476,8 +485,8 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           if (input?.replaces) args.replaces = String(input.replaces);
           if (input?.both_hold) args.both_hold = String(input.both_hold);
 
-          if (Array.isArray(input?.places) && input.places.length) {
-            args.places = input.places;
+          if (Array.isArray(input?.places)) {
+            if (input.places.length) args.places = input.places;
           } else if (config.defaultPlaces.length) {
             args.places = config.defaultPlaces;
           } else if (detectedRepo) {
@@ -609,7 +618,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
             scope: activeRecallScope(),
             limit: 5,
           };
-          if (detectedRepo) args.repo = detectedRepo;
+          Object.assign(args, implicitRepo(detectedRepo));
           if (config.defaultPlaces.length) args.places = config.defaultPlaces;
 
           const res = await client.callTool('memory_recall', args, { timeoutMs: config.startTimeoutMs });
@@ -638,15 +647,22 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       const rawPath = String(event?.args?.filePath || event?.args?.path || event?.args?.file_path || '').trim();
       if (!rawPath) return;
 
+      // A file outside this checkout must not inherit its repo or team. The explicit
+      // recall tool can target another project once the agent knows its scope.
+      const root = gitTop || cwd;
+      if (!root && path.isAbsolute(rawPath)) return;
+      const relative = root ? path.relative(root, path.resolve(cwd, rawPath)) : path.normalize(rawPath);
+      if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
+      const file = relative.split(path.sep).join('/');
       const sid = sessionIdFrom(event);
       const st = getSession(sid);
-      const folder = rawPath.includes('/') ? rawPath.slice(0, rawPath.lastIndexOf('/')) : '.';
+      const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '.';
       if (st.seenFolders.has(folder)) return;
       st.seenFolders.add(folder);
 
       const res = await client.callTool(
         'memory_recall',
-        { repo: detectedRepo, files: [rawPath], scope: activeRecallScope(), limit: 5 },
+        { mode: 'start', repo: detectedRepo, files: [file], scope: activeRecallScope(), limit: 5 },
         { timeoutMs: 1500 }
       );
       if (res.ok && res.result) {

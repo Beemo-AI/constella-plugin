@@ -1,0 +1,271 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import fs from 'node:fs';
+import { CLI, cleanEnv, fakeApi, FAKE_KEY, removeDir, run, tempDir } from './helpers.mjs';
+
+const session = '01987654-bbbb-cccc-dddd-eeeeeeeeeeee';
+const episode = '01234567-8888-9000-abcd-123456789abc';
+const codex = message => ({type:'event_msg', payload:{type:'user_message',message}});
+const start = {type:'session_meta', payload:{id:session}};
+const manual = codex('[$constella:generate-memory](/installed/skills/generate-memory/SKILL.md)');
+const meta = (history_mode, source='exec') => ({type:'session_meta', payload:{id:session,history_mode,source}});
+const completed = (id, type, ...parts) => ({
+  type:'event_msg', payload:{type:'item_completed',thread_id:session,item:{
+    id,type,content:parts.map(text=>typeof text==='string' ? {type:type==='UserMessage'?'text':'Text',text} : text)
+  }}
+});
+const user = (id,...parts) => completed(id,'UserMessage',...parts);
+const started = id => ({type:'event_msg',payload:{type:'item_started',thread_id:session,item:{type:'UserMessage',id}}});
+const assistant = (id,...parts) => completed(id,'AgentMessage',...parts);
+const raw = text => ({type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text}]}});
+const command = '$constella:generate-memory --repo sandbox/desktop';
+const withTurn = (event,turn_id,type=event.payload.type) => ({
+  ...event,payload:{...event.payload,type,turn_id}
+});
+
+async function setup(t, agent='codex') {
+  const home = tempDir();
+  const file = agent === 'codex'
+    ? path.join(home,'sessions','2026','12','16','rollout-2026-12-16T10-00-00-'+session+'.jsonl')
+    : path.join(home,'projects','-tmp-sandbox',session+'.jsonl');
+  fs.mkdirSync(path.dirname(file), {recursive:true});
+  const api = await fakeApi(req => ({status:200,body:req.url.endsWith('/coding-snapshots')
+    ? {episode_id:episode,status:'queued',turn_count:req.body.turns.length,scope:'me'}
+    : {episode_id:episode,status:req.url.endsWith('/share')?'shared':'revoked',team_id:req.body.team_id}}));
+  const env = cleanEnv({HOME:home, CODEX_HOME:home,CLAUDE_CONFIG_DIR:home,CONSTELLA_API_URL:api.url, CONSTELLA_API_KEY:FAKE_KEY,
+    ...(agent==='codex'?{CODEX_THREAD_ID:session}:{CLAUDE_SESSION_ID:session})});
+  t.after(async()=>{await api.close();removeDir(home);});
+  return {api,file,env,
+    write:rows=>fs.writeFileSync(file,rows.map(r=>JSON.stringify(r)).join('\n')+'\n'),
+    cli:(...args)=>run(CLI,args,{env,cwd:home})};
+}
+
+test('manual Codex snapshot sends only visible turns up to invocation and explicit targets',async t=>{
+  const {api,write,cli}=await setup(t);
+  write([start,codex('# AGENTS.md instructions for /tmp/test'),codex('Login policy?'),{type:'response_item',payload:{type:'function_call_output',output:'private tool output'}},
+    {type:'event_msg',payload:{type:'agent_reasoning',text:'private reasoning'}},
+    {type:'event_msg',payload:{type:'agent_message',message:'Use OIDC.'}},manual,
+    {type:'event_msg',payload:{type:'agent_message',message:'Uploading...'}}]);
+  const result=await cli('generate-memory','--repo','Fullbloom/API','--repo','https://github.com/fullbloom/Frontend.git');
+  assert.equal(result.code,0,result.stdout);
+  assert.deepEqual(api.requests[0].body,{
+    agent:'codex',session_id:session,turns:[{role:'user',text:'Login policy?'},{role:'assistant',text:'Use OIDC.'}],
+    places:[{repo:'fullbloom/api'},{repo:'fullbloom/frontend'}],completeness:'full'
+  });
+  assert.equal(api.requests.length,1);
+  assert.equal(api.requests[0].url,'/platform/v1/me/coding-snapshots');
+  assert.equal(JSON.parse(result.stdout).scope,'me');
+  assert.doesNotMatch(result.stdout,/Login policy|OIDC|SECRET/);
+});
+
+test('paginated exec and CLI send only ordered display text before the command', async t=>{
+  const {api,write,cli}=await setup(t);
+  for (const source of ['exec','cli']) {
+    write([meta('paginated',source),raw('Question'),started('u'),user('u','Question','Second line'),
+      completed('r','Reasoning','private'),completed('t','CommandExecution','private'),
+      {type:'response_item',payload:{type:'function_call_output',output:'private'}},
+      assistant('a','First',{type:'text',text:'private'},'Second'),raw(command),source==='exec' ? user('cmd',command) :
+        user('cmd','$constella:generate-memory','--repo sandbox/desktop'),assistant('after','private')]);
+    const result=await cli('generate-memory','--repo','sandbox/desktop');
+    assert.equal(result.code,0,result.stdout);
+    assert.doesNotMatch(result.stdout+result.stderr,/Question|private/);
+    assert.deepEqual(api.requests.at(-1).body,{
+      agent:'codex',session_id:session,places:[{repo:'sandbox/desktop'}],completeness:'full',
+      turns:[{role:'user',text:'Question\nSecond line'},{role:'assistant',text:'First\nSecond'}]
+    });
+  }
+  assert.equal(api.requests.length,2);
+});
+
+test('mirrored events and repeated IDs count once, separate exchanges survive replay',async t=>{
+  const {api,write,cli}=await setup(t);
+  const q=user('q','Question'), a=assistant('a','Answer');
+  const legacyAnswer={type:'event_msg',payload:{type:'agent_message',message:'Answer'}};
+  for (const mode of ['legacy','paginated']) {
+    write([meta(mode),raw('Question'),codex('Question'),q,q,a,legacyAnswer,
+      user('q2','Question'),codex('Question'),legacyAnswer,assistant('a2','Answer'),
+      codex(command),user('c',command)]);
+    const result=await cli('generate-memory');
+    assert.equal(result.code,0,result.stdout);
+    const exchange=[{role:'user',text:'Question'},{role:'assistant',text:'Answer'}];
+    assert.deepEqual(api.requests.at(-1).body.turns,[...exchange,...exchange]);
+  }
+  assert.equal(api.requests.length,2);
+});
+
+test('Codex rejects stale, conflicting or malformed consent without sending a request',async t=>{
+  const {api,write,cli}=await setup(t);
+  const paginated=meta('paginated'), q=user('q','Question'), c=user('cmd',command);
+  const objection=user('no','Do not save');
+  const otherThread={...c,payload:{...c.payload,thread_id:episode}};
+  for (const rows of [
+    [start,codex('Question'),manual,objection],
+    [start,codex('Question'),q,manual,q],
+    [start,codex('Question'),manual,codex(null)],
+    [start,codex('Question'),{...manual,payload:{...manual.payload,images:['private']}}],
+    [start,codex('Question'),manual,user('no',null)],
+    [start,codex('Question'),manual,codex('<system-reminder>cancel</system-reminder>')],
+    [start,codex('Question'),codex('<command-name>/generate-memory</command-name> do not save')],
+    [start,codex('Question'),codex('<command-name>/generate-memory</command-name>')],
+    [meta('future'),codex('Question'),manual],
+    [start,codex('Question'),manual,paginated],
+    [paginated,codex('Question'),manual],
+    [paginated,q,c,codex('Do not save')],
+    [paginated,q,c,started('no')],
+    [paginated,q,c,q],
+    [paginated,q,c,objection,c],
+    [paginated,q,c,{...c,payload:{...c.payload,turn_id:'another'}}],
+    [paginated,q,c,user('cmd','Do not save')],
+    [paginated,q,c,user('no')],
+    [paginated,q,c,user('no',{type:'Text',text:'Do not save'})],
+    [paginated,q,c,user('no',{type:'text',text:null})],
+    [paginated,q,c,user('no','   ')],
+    [paginated,q,user('c',command,{type:'image',url:'private'})],
+    [paginated,q,user('c',command,'Do not save')],
+    [paginated,q,user('',command)],
+    [paginated,q,user('c',manual.payload.message+' do not save '+manual.payload.message)],
+    [paginated,q,raw(command),assistant('a',command)],
+    [paginated,q,otherThread],
+    [paginated,user('q',FAKE_KEY),c],
+    [paginated,user('q','x'.repeat(500001)),c],
+    [paginated,q,...Array.from({length:2000},(_,i)=>assistant(String(i),'A')),c],
+  ]) {
+    write(rows);
+    const result=await cli('generate-memory');
+    assert.equal(result.code,1,JSON.stringify(rows.at(-1)));
+    assert.doesNotMatch(result.stdout+result.stderr,/SECRET|Question|Do not save/);
+    assert.equal(api.requests.length,0);
+  }
+});
+
+test('Codex requires a pending command to match its completion without intervening user actions',async t=>{
+  const {api,write,cli}=await setup(t);
+  const history=[meta('paginated'),user('q','Question')];
+  const done=withTurn(user('cmd',command),'save');
+  const begin=withTurn(done,'save','item_started');
+  const invalid=[
+    [begin,user('no','Do not save'),done],
+    [withTurn(user('cmd','Do not save'),'save','item_started'),done],
+    [withTurn(begin,'another'),done],
+    [withTurn(begin,undefined),done],
+    [begin,withTurn(codex(command),'another'),done],
+    [begin,codex(command),assistant('a','Progress'),done],
+    [withTurn(user('cmd',command,{type:'image'}),'save','item_started'),done],
+    [begin,codex('Do not save'),user('no','Do not save'),done],
+    [begin,withTurn(user('another',command),'save'),done],
+  ];
+  const codes=[];
+  for (const events of invalid) {
+    write([...history,...events]);
+    codes.push((await cli('generate-memory')).code);
+  }
+  assert.deepEqual(codes,invalid.map(()=>1));
+  assert.equal(api.requests.length,0);
+  for (const events of [[begin,done],[begin,codex(command),done],[withTurn(started('cmd'),'save'),done]]) {
+    write([...history,...events]);
+    assert.equal((await cli('generate-memory')).code,0);
+    assert.deepEqual(api.requests.at(-1).body.turns,[{role:'user',text:'Question'}]);
+  }
+});
+
+test('only the authorized prefix counts toward turn and text limits, even with later activity',async t=>{
+  const {api,write,cli}=await setup(t);
+  for (const history of [
+    [user('q','Q'),...Array.from({length:1999},(_,i)=>assistant(String(i),'A'))],
+    [user('q','Q'.repeat(500000))],
+  ]) {
+    const rows=[meta('paginated'),...history,user('cmd',command),assistant('progress','Working')];
+    write(rows);
+    const result=await cli('generate-memory');
+    assert.equal(result.code,0,result.stdout);
+    const {turns}=api.requests.at(-1).body;
+    assert.equal(turns.length,history.length);
+    assert.equal(turns.at(-1).text,history.at(-1).payload.item.content[0].text);
+    for (const later of [user('no','Do not save'),user('again',command)]) {
+      write([...rows,later]);
+      assert.equal((await cli('generate-memory')).code,1);
+    }
+  }
+  assert.equal(api.requests.length,2);
+});
+
+test('Claude image-only messages invalidate consent but stay out of a later authorized snapshot',async t=>{
+  const {api,write,cli}=await setup(t,'claude-code');
+  const turn=content=>({sessionId:session,type:'user',message:{role:'user',content}});
+  const image=turn([{type:'image',source:{type:'base64',media_type:'image/png',data:'private'}}]);
+  const save=turn('/generate-memory');
+  const history=[turn('Question'),save,image];
+  write(history);
+  assert.equal((await cli('generate-memory')).code,1);
+  for (const malformed of [[],[{type:'unknown'}],[{type:'image'},{type:'text',text:null}]]) {
+    write([turn('Question'),turn(malformed),save]);
+    assert.equal((await cli('generate-memory')).code,1);
+  }
+  assert.equal(api.requests.length,0);
+  write([...history,save]);
+  const result=await cli('generate-memory');
+  assert.equal(result.code,0,result.stdout);
+  assert.deepEqual(api.requests[0].body.turns,[{role:'user',text:'Question'}]);
+  assert.doesNotMatch(result.stdout+result.stderr,/private/);
+});
+
+test('Claude snapshot ignores tool output, reasoning and previous command markers',async t=>{
+  const {api,write,cli}=await setup(t,'claude-code');
+  const turn=(role,content)=>({sessionId:session,type:role,message:{role,content}});
+  write([turn('user','Hello'),turn('assistant',[{type:'text',text:'Hi'},{type:'thinking',thinking:'hidden'}]),
+    turn('user',[{type:'tool_result',content:'secret'}]),turn('user','/generate-memory'),turn('user','One more'),
+    turn('user','<command-message>constella:generate-memory</command-message>\n<command-name>/constella:generate-memory</command-name>')]);
+  const result=await cli('generate-memory');
+  assert.equal(result.code,0,result.stdout);
+  assert.deepEqual(api.requests[0].body.turns.map(t=>t.text),['Hello','Hi','One more']);
+  assert.deepEqual(api.requests[0].body.places,[]);
+});
+
+test('Claude markup must be standalone even after an earlier command', async t=>{
+  const {api,write,cli}=await setup(t,'claude-code');
+  const turn=content=>({sessionId:session,type:'user',message:{role:'user',content}});
+  const marker='<command-name>/constella:generate-memory</command-name>';
+  for (const content of [marker+' do not save',marker+'<command-args>cancel</command-args>',
+    [{type:'text',text:marker},{type:'image',source:'private'}]]) {
+    write([turn('Question'),turn('/generate-memory'),turn(content)]);
+    assert.equal((await cli('generate-memory')).code,1);
+  }
+  assert.equal(api.requests.length,0);
+});
+
+test('unverified session, stale command, private key, team injection and symlinks fail closed',async t=>{
+  const {api,write,cli,file,env}=await setup(t);
+  for (const rows of [
+    [start,codex('No command')],
+    [start,codex('Old user'),manual,codex('Something else')],
+    [start,codex('Do not send '+FAKE_KEY),manual],
+    [start,codex('password=fixture_token'),manual],
+    [start,codex('x'.repeat(500001)),manual],
+    [{type:'session_meta',payload:{id:episode}},codex('Incorrect'),manual]
+  ]) {
+    write(rows);
+    const r=await cli('generate-memory');
+    assert.equal(r.code,1);
+    assert.doesNotMatch(r.stdout,/SECRET|fixture_token/);
+  }
+  write([start,codex('Real content'),manual]);
+  assert.equal((await cli('generate-memory','--team','t_other')).code,1);
+  assert.equal((await cli('generate-memory','--file',file)).code,1);
+  fs.renameSync(file,file+'.other');
+  fs.symlinkSync(file+'.other',file);
+  assert.equal((await cli('generate-memory')).code,1);
+  delete env.CODEX_THREAD_ID;
+  assert.equal((await cli('generate-memory')).code,1);
+  assert.equal(api.requests.length,0);
+});
+
+test('share and revoke only the requested episode and team with no transcript',async t=>{
+  const {api,cli}=await setup(t);
+  const args=['share-memory','--id',episode];
+  assert.equal((await cli(...args)).code,1);
+  assert.equal((await cli(...args,'--team','team:t_sales')).code,0);
+  assert.equal((await cli(...args,'--team','t_sales','--revoke')).code,0);
+  assert.deepEqual(api.requests.map(r=>r.url),['share','revoke'].map(action=>'/platform/v1/me/coding-snapshots/'+episode+'/'+action));
+  for(const r of api.requests) assert.deepEqual(r.body,{team_id:'t_sales'});
+});

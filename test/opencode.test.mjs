@@ -668,3 +668,33 @@ test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly w
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('OpenCode treats detected repositories as hints and permits a different explicit task target', async () => {
+  const srv = await startMockServer(() => ({body:{result:{sources:[]}}}));
+  try {
+    const {ctx,tools,sessionHooks,toolHooks} = makeMockV2Context({apiUrl:srv.baseUrl,token:'cps_alice',userId:'alice',repo:'acme/site',directory:'/my/site',places:[{repo:'acme/site'}]});
+    const plugin = await createConstellaPlugin().setup(ctx);
+    await sessionHooks.get('context')({sessionId:'s',system:[],messages:[]});
+    const lookup = tools.get('constella_recall');
+    await lookup.execute({query:'login', context_repos:['other/api','other/mobile']}, {sessionId:'s'});
+    await lookup.execute({query:'login', repo:'other/cloud'}, {sessionId:'s'});
+    const [start, contextual, strict] = srv.requests.map(r=>r.body.arguments);
+    assert.deepEqual(start.context_repos, ['acme/site']);
+    assert.equal(start.repo, undefined);
+    assert.deepEqual(contextual.context_repos, ['other/api','other/mobile']);
+    assert.equal(contextual.repo, undefined);
+    assert.equal(strict.repo, 'other/cloud');
+    assert.equal(strict.context_repos, undefined);
+    assert.equal(contextual.places, undefined);
+    assert.equal(strict.places, undefined);
+    const edit = toolHooks.get('execute.before');
+    await edit({sessionId:'s',tool:'edit',args:{filePath:'/other/cloud/private.ts'}});
+    await edit({sessionId:'s',tool:'edit',args:{filePath:'../other/private.ts'}});
+    await edit({sessionId:'s',tool:'edit',args:{filePath:'/my/site/src/login.ts'}});
+    assert.equal(srv.requests.length, 4);
+    assert.deepEqual(srv.requests.at(-1).body.arguments.files, ['src/login.ts']);
+    await tools.get('constella_save').execute({text:'General preference',places:[]}, {sessionId:'s'});
+    assert.equal(srv.requests.at(-1).body.arguments.places, undefined);
+    await plugin.dispose();
+  } finally { await srv.close(); }
+});
