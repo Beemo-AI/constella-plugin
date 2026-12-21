@@ -10,7 +10,8 @@ import { scrub } from './debug.mjs';
 import { normalizeRepo, normalizeTeamBox } from './repo.mjs';
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const COMMAND = /^(?:[/$](?:constella[:/])?generate-memory|\[\$(?:constella[:/])?generate-memory\]\([^\n]*\/generate-memory\/SKILL\.md\))(?:\s+--repo\s+[\w./-]+)*$/i;
+const COMMAND = /^(?:[/$](?:constella[:/])?generate-memory|\[\$(?:constella[:/])?generate-memory\]\([^()\r\n]*\/generate-memory\/SKILL\.md\))(?:\s+--repo\s+[\w./-]+)*$/i;
+const CLAUDE_COMMAND = /^(?:<command-(name|message)>\s*\/?(?:constella:)?generate-memory\s*<\/command-\1>\s*){1,2}(?:<command-args>\s*(?:--repo\s+[\w./-]+\s*)*<\/command-args>)?$/;
 const SECRET = /-----BEGIN (?:[\w ]+ )?PRIVATE KEY-----|\b(?:cps_|sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]{8,}|(?:password|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?[^\s"']{4,}/i;
 const unavailable = 'No verified current session transcript. Run generate-memory from the open Codex or Claude Code session.';
 const fail = error => ({ ok: false, error });
@@ -43,25 +44,126 @@ function sessionFile(env) {
   return { file: matches[0], id, agent: codex ? 'codex' : 'claude-code' };
 }
 
-/** Codex emits both API items and display events. Use only display messages to avoid duplicates. */
-function visibleTurn(row, agent) {
-  if (agent === 'codex') {
-    const msg = row.payload;
-    if (row.type !== 'event_msg' || typeof msg?.message !== 'string') return null;
-    if (msg.type === 'user_message') return { role: 'user', text: msg.message };
-    if (msg.type === 'agent_message') return { role: 'assistant', text: msg.message };
-    return null;
+/** Only display events carry conversation text. Never reconstruct a command from raw API items. */
+function codexTurn(msg) {
+  if (msg.type === 'user_message' || msg.type === 'agent_message') {
+    if (typeof msg.message !== 'string') throw new Error(unavailable);
+    return { mode: 'legacy', role: msg.type === 'user_message' ? 'user' : 'assistant', text: msg.message,
+      attachments: msg.images?.length || msg.local_images?.length };
   }
+  const starting = msg.type === 'item_started';
+  if (!starting && msg.type !== 'item_completed') return null;
+  const item = msg.item;
+  if (typeof item?.type !== 'string') throw new Error(unavailable);
+  const user = item.type === 'UserMessage';
+  if (!user && (starting || item.type !== 'AgentMessage')) return null;
+  if (typeof item.id !== 'string' || !item.id.trim()) throw new Error(unavailable);
+  if (user && msg.turn_id !== undefined && (typeof msg.turn_id !== 'string' || !msg.turn_id.trim())) throw new Error(unavailable);
+  const turn = { mode: 'paginated', itemId: item.id, turnId: msg.turn_id, role: user ? 'user' : 'assistant' };
+  // Some starts carry only identity. A supplied payload must agree with the completion.
+  if (starting && item.content === undefined) return turn;
+  if (!Array.isArray(item.content)) throw new Error(unavailable);
+  const parts = [];
+  for (const part of item.content) {
+    if (part?.type === (user ? 'text' : 'Text') && typeof part.text === 'string') parts.push(part.text);
+    // Filtering an unknown user part could turn a mixed request into a standalone command.
+    else if (user) throw new Error(unavailable);
+  }
+  return { ...turn, text: parts.join('\n') };
+}
+
+/** Compare the payload a snapshot would send, independently of the host's representation. */
+function sameTurn(a, b) {
+  return a.role === b.role && a.text === b.text && Boolean(a.attachments) === Boolean(b.attachments);
+}
+
+/** Verify the session before yielding text. Conflicting display records invalidate the entire snapshot. */
+async function* visibleTurns(lines, agent, id) {
+  const seen = new Map();
+  let mode, previous, startedUser, lastUserId;
+  for await (const line of lines) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line);
+    if (agent === 'claude-code') {
+      const turn = claudeTurn(row);
+      if (!turn) continue;
+      if (row.sessionId !== id) throw new Error(unavailable);
+      yield turn;
+      continue;
+    }
+    if (row.type === 'session_meta') {
+      const { history_mode = 'legacy' } = row.payload;
+      if (row.payload.id !== id || !['legacy', 'paginated'].includes(history_mode) ||
+          (mode && mode !== history_mode)) throw new Error(unavailable);
+      mode = history_mode;
+      continue;
+    }
+    if (row.type !== 'event_msg') continue;
+    const msg = row.payload;
+    if (typeof msg?.type !== 'string' || (msg.thread_id !== undefined && msg.thread_id !== id)) throw new Error(unavailable);
+    const turn = codexTurn(msg);
+    if (!turn) continue;
+    if (!mode) throw new Error(unavailable);
+    if (msg.type === 'item_started') {
+      if (startedUser || seen.has(turn.itemId)) throw new Error(unavailable);
+      startedUser = turn;
+      continue;
+    }
+    if (turn.role === 'user' && !turn.text.trim()) throw new Error(unavailable);
+    if (startedUser && turn.role === 'user') {
+      // The only other user record allowed before completion is its adjacent legacy mirror.
+      if (turn.mode === 'legacy') {
+        if (startedUser.mirror || (msg.turn_id !== undefined && msg.turn_id !== startedUser.turnId)) throw new Error(unavailable);
+        startedUser.mirror = turn;
+      } else {
+        const { itemId, turnId, text, mirror } = startedUser;
+        if (itemId !== turn.itemId || turnId !== turn.turnId ||
+            (text !== undefined && !sameTurn(startedUser, turn)) ||
+            (mirror && (mirror !== previous || !sameTurn(mirror, turn)))) throw new Error(unavailable);
+        startedUser = undefined;
+      }
+    }
+    if (turn.itemId) {
+      // Never replay a command after an intervening objection. Distinct IDs may repeat text.
+      const prior = seen.get(turn.itemId);
+      if (prior) {
+        if (!sameTurn(prior, turn) || prior.turnId !== turn.turnId ||
+            (turn.role === 'user' && turn.itemId !== lastUserId)) throw new Error(unavailable);
+        continue;
+      }
+      seen.set(turn.itemId, turn);
+    }
+    // Only an adjacent exact mirror can safely be omitted from the other representation.
+    const mirror = previous && previous.mode !== turn.mode && sameTurn(previous, turn);
+    if (!mirror && previous && previous.mode !== mode) throw new Error(unavailable);
+    // A new legacy user action also supersedes the last completed item's identity.
+    if (turn.role === 'user') lastUserId = mirror ? turn.itemId ?? previous.itemId : turn.itemId;
+    previous = mirror ? null : turn;
+    if (turn.mode === mode) yield turn;
+  }
+  if (startedUser || (previous && previous.mode !== mode)) throw new Error(unavailable);
+}
+
+/** Claude includes tool results and private context in user-shaped records. */
+function claudeTurn(row) {
   if (row.isSidechain || row.isMeta || row.isCompactSummary || row.toolUseResult) return null;
+  if (row.type === 'user' && row.message?.role !== 'user') throw new Error(unavailable);
   if (!['user', 'assistant'].includes(row.type) || row.message?.role !== row.type) return null;
   const parts = row.message.content;
+  if (row.type === 'user' && Array.isArray(parts) && parts.length && parts.every(p => p?.type === 'tool_result')) return null;
+  if (row.type === 'user' && Array.isArray(parts) && parts.length && parts.every(p => p?.type === 'image')) {
+    return { role: 'user', text: '', attachments: true };
+  }
   const text = Array.isArray(parts) ? parts.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('\n') : parts;
-  return typeof text === 'string' ? { role: row.type, text } : null;
+  if (row.type === 'user' && (typeof text !== 'string' || !text.trim())) throw new Error(unavailable);
+  const attachments = Array.isArray(parts) && parts.some(p => p?.type !== 'text' || typeof p.text !== 'string');
+  return typeof text === 'string' ? { role: row.type, text, attachments } : null;
 }
 
 /** Require an explicit standalone command in the current user turn, never an agent's suggestion. */
-function invocation(text) {
-  return COMMAND.test(text.trim().replace(/^# My request:\s*\n/i, '')) || /^<command-(?:name|message)>\s*\/?(?:constella:)?generate-memory\s*<\/command-(?:name|message)>/.test(text.trim());
+function invocation(text, agent) {
+  return COMMAND.test(text.trim().replace(/^# My request:\s*\n/i, '')) ||
+    (agent === 'claude-code' && CLAUDE_COMMAND.test(text.trim()));
 }
 
 /** Parse only the snapshot prefix, withholding the command and any work that follows it. */
@@ -69,28 +171,29 @@ async function readSnapshot({ file, id, agent }, env) {
   const input = fs.createReadStream(file, { flags: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) });
   const lines = readline.createInterface({ input, crlfDelay: Infinity });
   const turns = [];
-  let end = -1, chars = 0, verified = false;
+  const oversized = 'Snapshot too large. Save a shorter handoff instead.';
+  let end = -1, chars = 0, tooLarge = false;
   try {
-    for await (const line of lines) {
-      if (!line.trim()) continue;
-      const row = JSON.parse(line);
-      if (agent === 'codex' && row.type === 'session_meta') {
-        if (row.payload?.id !== id) return fail(unavailable);
-        verified = true;
+    for await (const turn of visibleTurns(lines, agent, id)) {
+      const text = turn.text.trim();
+      if (turn.role === 'user') {
+        if (!turn.attachments && invocation(text, agent)) {
+          if (tooLarge) return fail(oversized);
+          end = turns.length;
+          continue;
+        }
+        // Host wrappers and image-only messages also supersede prior consent.
+        end = -1;
+        if (/^(?:# AGENTS\.md instructions for |<(?:command-|local-command-|system-reminder|task-notification|environment_context|permissions |user_instructions|skill>|ide_))/.test(text)) continue;
       }
-      const turn = visibleTurn(row, agent);
-      if (!turn || !turn.text.trim()) continue;
-      if (agent === 'claude-code') verified = row.sessionId === id;
-      if (!verified) return fail(unavailable);
-      if (turn.role === 'user' && invocation(turn.text)) {
-        end = turns.length;
+      if (!text || tooLarge) continue;
+      // Keep checking for objections even if work after the command exceeds the limits.
+      chars += text.length;
+      if (turns.length >= 2000 || chars > 500000) {
+        if (end < 0) return fail(oversized);
+        tooLarge = true;
         continue;
       }
-      if (turn.role === 'user' && /^(?:# AGENTS\.md instructions for |<(?:command-|local-command-|system-reminder|task-notification|environment_context|permissions |user_instructions|skill>|ide_))/.test(turn.text.trim())) continue;
-      if (turn.role === 'user') end = -1;
-      const text = turn.text.trim();
-      chars += text.length;
-      if (turns.length >= 2000 || chars > 500000) return fail('Snapshot too large. Save a shorter handoff instead.');
       turns.push({ role: turn.role, text });
     }
   } finally {
