@@ -53,6 +53,7 @@ const USAGE = `Constella memory from the command line.
   constella where   (prints this folder's repo, branch, handoff id and .constella.json binding; needs no key)
   constella doctor  (checks the setup: node, repo, key, api; plain lines, not JSON; exit 1 if one fails)
   constella recall  [--repo owner/name | --context-repos org/api,org/web] [--query "..."] [--files a.ts,b.ts] [--session-id sid] [--scope me|me+team:<id>|all] [--limit 8]
+  constella read    --id <entry_id|handoff_ref> [--scope all|me|team:<id>]
   constella add     --text "..." [--kind rule|decision|lesson|fact|todo|question] [--id slug]
                     [--repo owner/name] [--path src/x.ts] [--replaces <id>] [--to me|team:<id>] [--title "..."]
   constella forget  --id <id> [--to me|team:<id>] [--because "..."]
@@ -168,10 +169,17 @@ async function buildCall(parsed, env = process.env) {
     if (flags.query) args.query = flags.query;
     if (flags.files) args.files = list(flags.files);
     if (flags.limit) args.limit = Math.max(1, Math.min(50, Number(flags.limit) || 8));
-    if (info._sessionId) args.session_id = info._sessionId;
+    if (!flags.query && info._sessionId) args.session_id = info._sessionId;
     if (flags.scope) args.scope = flags.scope;
     else if (info._config && !args.scope) args.scope = resolved.recallScope;
     return { name: 'memory_recall', args };
+  }
+  if (command === 'read') {
+    const id = String(flags.id || '').trim();
+    if (!id) return { error: '--id is required' };
+    const args = { entry_id: id };
+    if (flags.scope) args.scope = flags.scope;
+    return { name: 'memory_read', args };
   }
   if (command === 'add' || command === 'handoff') {
     if (!flags.text || !flags.text.trim()) return { error: '--text is required' };

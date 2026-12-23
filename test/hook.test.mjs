@@ -413,6 +413,7 @@ describe('Phase 6 session lifecycle (/clear, compact, --resume, subagents, place
       assert.match(id2, /^handoff:claude-code:[0-9a-f]{24}$/);
       assert.notEqual(id1, id2, 'two parallel sessions on the same branch get distinct handoff IDs');
       assert.ok(contextOf(r1.stdout).includes('Prior Codex work'), 'explicit candidate list surfaced');
+      assert.ok(contextOf(r1.stdout).includes('memory_read(entry_id="<ref>")'), 'candidate block names memory_read');
 
       // Compaction and --resume keep the exact same session handoff ID.
       const rCompact = await runHook('start', { ...s1, source: 'compact' }, env);
@@ -439,6 +440,89 @@ describe('Phase 6 session lifecycle (/clear, compact, --resume, subagents, place
       assert.notEqual(api.requests.at(-1).body.arguments.session_id, 'default');
     } finally {
       await api.close();
+    }
+  });
+
+  test('P1-4 & P2: old-server session_id retry, no-session file dedupe, subagent place guard, and handoff save guard', async () => {
+    // 1. Pre-Phase-6 server returns empty sources without `handoff_candidates` when session_id is sent.
+    const legacyApi = await fakeApi((req) => {
+      if (req.body.arguments.session_id) {
+        return { status: 200, body: { result: { sources: [] } } };
+      }
+      return { status: 200, body: { result: { sources: [{ id: 'r-old', tier: 'rule', text: 'Rule from pre-Phase-6 server.' }] } } };
+    });
+    const phase6EmptyApi = await fakeApi(() => ({
+      status: 200,
+      body: { result: { sources: [], handoff_candidates: [] } },
+    }));
+    const data = tempDir('constella-p6-fixes-');
+    const outsideDir = tempDir('constella-outside-');
+    cleanup.push(data, outsideDir);
+    try {
+      const legacyEnv = envFor(legacyApi.url, { data });
+      const startOut = await runHook('start', ccInput('SessionStart', { source: 'startup' }), legacyEnv);
+      assert.ok(contextOf(startOut.stdout).includes('Rule from pre-Phase-6 server.'));
+      assert.equal(legacyApi.requests.length, 2, 'retries once without session_id against old server');
+      assert.equal('session_id' in legacyApi.requests[1].body.arguments, false);
+
+      // Phase 6 server with empty memories + empty `handoff_candidates: []` does NOT waste a retry!
+      const p6Env = envFor(phase6EmptyApi.url, { data });
+      await runHook('start', ccInput('SessionStart', { source: 'startup' }), p6Env);
+      assert.equal(phase6EmptyApi.requests.length, 1, 'no extra retry against Phase 6 server');
+
+      // 2. With no session_id, four edits in one folder trigger ONE recall, not four.
+      const beforeReqs = phase6EmptyApi.requests.length;
+      for (const fname of ['src/a.js', 'src/b.js', 'src/c.js', 'src/d.js']) {
+        await runHook(
+          'file',
+          { hook_event_name: 'PreToolUse', cwd: repo.dir, tool_name: 'Edit', tool_input: { file_path: path.join(repo.dir, fname) } },
+          p6Env,
+        );
+      }
+      assert.equal(phase6EmptyApi.requests.length - beforeReqs, 1, '4 edits in same folder with no session_id trigger 1 recall');
+
+      // 3. Subagent saving outside a repo is still asked where the memory applies when its session loaded a repo.
+      const subStart = ccInput('SessionStart', { source: 'startup', subagent_id: 'sub-9' });
+      await runHook('start', subStart, p6Env);
+      const subSave = await runHook(
+        'save',
+        {
+          hook_event_name: 'PreToolUse',
+          session_id: subStart.session_id,
+          subagent_id: 'sub-9',
+          cwd: outsideDir,
+          tool_name: 'mcp__constella__memory_add',
+          tool_input: { text: 'Always check migrations.', kind: 'rule' },
+        },
+        p6Env,
+      );
+      const subDecision = JSON.parse(subSave.stdout);
+      assert.equal(subDecision.hookSpecificOutput.permissionDecision, 'deny');
+      assert.match(subDecision.hookSpecificOutput.permissionDecisionReason, /does not say where it applies/);
+
+      // 4. Handoff save guard denies placeholder session_id, legacy branch ID, and cross-session replaces.
+      for (const badInput of [
+        { kind: 'handoff', text: 'x', session_id: 'default', places: [{ repo: 'acme/widget' }] },
+        { kind: 'handoff', text: 'x', id: 'handoff:acme-widget@main', places: [{ repo: 'acme/widget' }] },
+        { kind: 'handoff', text: 'x', replaces: 'other-session-ho', places: [{ repo: 'acme/widget' }] },
+      ]) {
+        const res = await runHook(
+          'save',
+          {
+            hook_event_name: 'PreToolUse',
+            session_id: subStart.session_id,
+            cwd: repo.dir,
+            tool_name: 'mcp__constella__memory_add',
+            tool_input: badInput,
+          },
+          p6Env,
+        );
+        const parsed = JSON.parse(res.stdout);
+        assert.equal(parsed.hookSpecificOutput.permissionDecision, 'deny');
+      }
+    } finally {
+      await legacyApi.close();
+      await phase6EmptyApi.close();
     }
   });
 });

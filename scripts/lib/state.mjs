@@ -262,24 +262,22 @@ export function resolveSessionIdentity({ env, input = {}, host = 'agents' } = {}
     stateKey = `${rawSid}--sidechain--${randomBytes(6).toString('hex')}`.slice(0, 128);
   }
 
-  // If no reliable session ID was supplied (missing or placeholder like "default"), do NOT
-  // share `sessions/unknown.json` across unrelated invocations: mint a fresh opaque handle.
+  // If no reliable session ID was supplied (missing or placeholder like "default"), keep
+  // local folder-dedupe state under `sessions/unknown.json` so repeated file edits in one
+  // folder do not re-trigger recalls, while ALWAYS minting a fresh opaque task handle for
+  // handoff identity (never falling back to `"unknown"` or a shared branch ID).
   if (!stateKey) {
     const freshHandle = `task_${randomBytes(12).toString('hex')}`;
-    const state = loadState(env, freshHandle);
-    state.handoffSessionId = freshHandle;
-    state.handoffId = deriveSessionHandoffId({ host, handle: freshHandle });
+    const state = loadState(env, 'unknown');
+    const handoffId = deriveSessionHandoffId({ host, handle: freshHandle });
     return {
       state,
       sessionId: freshHandle,
-      handoffId: state.handoffId,
-      isReliable: false,
-      isSubagentOrFork: Boolean(subRaw || isSidechain),
+      handoffId,
     };
   }
 
   const state = loadState(env, stateKey);
-  const isSubagentOrFork = Boolean(subRaw || isSidechain);
   const baseSessionId = subRaw
     ? `${rawSid}::sub:${subRaw}`.slice(0, 160)
     : isSidechain
@@ -311,8 +309,6 @@ export function resolveSessionIdentity({ env, input = {}, host = 'agents' } = {}
     state,
     sessionId: state.handoffSessionId,
     handoffId: state.handoffId,
-    isReliable: true,
-    isSubagentOrFork,
   };
 }
 

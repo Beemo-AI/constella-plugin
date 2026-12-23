@@ -337,6 +337,23 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     return st;
   }
 
+  async function callStartRecall(args, timeoutMs) {
+    let res = await client.callTool('memory_recall', args, { timeoutMs });
+    if (
+      res.ok &&
+      res.result &&
+      Array.isArray(res.result.sources) &&
+      res.result.sources.length === 0 &&
+      !Array.isArray(res.result.handoff_candidates) &&
+      args &&
+      args.session_id
+    ) {
+      const { session_id: _dropped, ...legacyArgs } = args;
+      res = await client.callTool('memory_recall', legacyArgs, { timeoutMs });
+    }
+    return res;
+  }
+
   async function ensureStartBlock(sessionId, reliable = true) {
     const st = getSession(sessionId, reliable);
     if (st.text) return st;
@@ -359,7 +376,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     }
 
     const startT0 = Date.now();
-    let res = await client.callTool('memory_recall', recallArgs, { timeoutMs: config.startTimeoutMs });
+    let res = await callStartRecall(recallArgs, config.startTimeoutMs);
     if (!res.ok && !config.workspaceId && repoConfig && res.status === 403 && res.code === 'not_a_team_member') {
       teamDenied = true;
       opencodeDebugLog(mergedOptions.env || process.env, {
@@ -371,7 +388,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
         team: repoConfig.team,
         ms: Date.now() - startT0,
       });
-      res = await client.callTool('memory_recall', { ...recallArgs, scope: 'me' }, { timeoutMs: config.startTimeoutMs });
+      res = await callStartRecall({ ...recallArgs, scope: 'me' }, config.startTimeoutMs);
     }
     if (!res.ok || !res.result || typeof res.result !== 'object') {
       opencodeDebugLog(mergedOptions.env || process.env, {
@@ -490,6 +507,39 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
         },
         async execute(input) {
           const res = await client.callTool('notes_read', { id: String(input?.id || '').trim() });
+          if (!res.ok) {
+            return {
+              content: JSON.stringify({
+                ok: false,
+                error: res.message || res.code || res.error || `HTTP ${res.status}`,
+              }),
+            };
+          }
+          return { content: JSON.stringify({ ok: true, ...res.result }, null, 2) };
+        },
+      });
+
+      tools.add({
+        name: 'constella_read',
+        description:
+          'Open a full structured Memory entry case file by entry_id, OR open a user-selected personal handoff candidate from Recent Personal Handoffs by its id/ref as read-only background.',
+        input: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Entry UUID or user-selected personal handoff ref/id.' },
+            scope: {
+              type: 'string',
+              enum: ['all', 'me', 'workspace'],
+              description: 'Optional box to check ("all" default, "me" for personal only, or "workspace").',
+            },
+          },
+          required: ['id'],
+          additionalProperties: false,
+        },
+        async execute(input) {
+          const args = { entry_id: String(input?.id || '').trim() };
+          if (input?.scope) args.scope = resolveRecallScope(input.scope, activeConfig());
+          const res = await client.callTool('memory_read', args);
           if (!res.ok) {
             return {
               content: JSON.stringify({
@@ -731,10 +781,9 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       if (st.seenFolders.has(folder)) return;
       st.seenFolders.add(folder);
 
-      const res = await client.callTool(
-        'memory_recall',
+      const res = await callStartRecall(
         { mode: 'start', repo: detectedRepo, files: [file], scope: activeRecallScope(), limit: 5, session_id: sid },
-        { timeoutMs: 1500 }
+        1500,
       );
       if (res.ok && res.result) {
         const block = formatTurnRecallBlock(res.result, {

@@ -229,4 +229,22 @@ describe('constella CLI', () => {
       await bad.close();
     }
   });
+
+  test('P1-1 & P1-3: constella read calls memory_read and constella recall --query omits session_id', async () => {
+    const readRes = await cli(api, ['read', '--id', 'ho-ref-42', '--scope', 'me']);
+    assert.equal(readRes.code, 0);
+    const readReq = api.requests.at(-1);
+    assert.equal(readReq.url, '/platform/v1/me/tools/memory_read');
+    assert.deepEqual(readReq.body, { arguments: { entry_id: 'ho-ref-42', scope: 'me' } });
+
+    const startRes = await cli(api, ['recall', '--session-id', 'cli-sess-1']);
+    assert.equal(startRes.code, 0);
+    assert.equal(api.requests.at(-1).body.arguments.mode, 'start');
+    assert.equal(api.requests.at(-1).body.arguments.session_id, 'cli-sess-1');
+
+    const queryRes = await cli(api, ['recall', '--query', 'auth rules', '--session-id', 'cli-sess-1']);
+    assert.equal(queryRes.code, 0);
+    assert.equal(api.requests.at(-1).body.arguments.query, 'auth rules');
+    assert.equal('session_id' in api.requests.at(-1).body.arguments, false);
+  });
 });

@@ -126,17 +126,6 @@ const ID_BAD_CHARS = /[^A-Za-z0-9._:@-]/g;
 const ID_MAX = 128;
 
 /**
- * Legacy branch-keyed handoff memory id (kept only for backward-compatibility reads/tests).
- * New writers MUST use `sessionHandoffId(...)` so parallel sessions on one branch never overwrite each other.
- */
-export function handoffId(repo, branch) {
-  const r = (String(repo || '').trim().toLowerCase() || 'repo').replace(ID_BAD_CHARS, '-');
-  const raw = String(branch || '').trim();
-  const b = (raw === 'HEAD' ? 'detached' : raw || 'none').replace(ID_BAD_CHARS, '-');
-  return `handoff:${r}@${b}`.slice(0, ID_MAX);
-}
-
-/**
  * Deterministic opaque per-session handoff ID (`handoff:<host>:<24-hex>` or fresh `task_` handle).
  * Never falls back to a shared branch name or placeholder like `"default"`.
  */
@@ -164,7 +153,7 @@ function addHandoffCandidates(fill, candidates, now) {
   if (!list.length) return;
   let first = true;
   const heading =
-    'Recent personal handoffs (not auto-loaded; ask the user before resuming one as read-only background, and save your own session handoff rather than modifying the old one):';
+    'Recent personal handoffs (not auto-loaded; ask the user before resuming one, then call memory_read(entry_id="<ref>") to open it as read-only background and save your own session handoff rather than modifying the old one):';
   for (const cand of list.slice(0, 5)) {
     const ref = oneLine(cand.ref || cand.id || '').slice(0, 128);
     if (!ref) continue;

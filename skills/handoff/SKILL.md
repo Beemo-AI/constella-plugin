@@ -7,9 +7,9 @@ description: Save a Constella handoff now, so the next session or another AI too
 
 1. Verify the actual task repositories against their Git remotes or remote targets. The starting directory may be unrelated. For each affected repo (`owner/name`, lowercase), find the current branch (`git rev-parse --abbrev-ref HEAD`) to mention in the text.
 
-2. Use this session's per-session handoff `id` and `session_id` printed in the session-start block (format `handoff:<tool>:<opaque-hash>`, or a fresh opaque task handle when the host has no reliable session ID). Never fall back to a shared branch name (`handoff:<repo>@<branch>`) or a shared placeholder such as `"default"` — parallel sessions on the same branch each keep their own handoff. Keep one summary per session even when your branch or affected repos change.
+2. Use this session's per-session handoff `id` and `session_id` printed in the session-start block (format `handoff:<tool>:<opaque-hash>`, or a fresh opaque task handle when the host has no reliable session ID). Never fall back to a shared branch name (`handoff:<repo>@<branch>`) or a shared placeholder such as `"default"` — parallel sessions on the same branch each keep their own handoff. If your host has no session ID, capture the `memory_id` / `id` returned by your first handoff save and pass it back on updates so you update one handoff instead of creating duplicates. Keep one summary per session even when your branch or affected repos change.
 
-3. If you explicitly resumed a prior handoff from another session or tool (from the user-selected personal handoff candidates), treat that prior handoff as read-only background only. Start a distinct handoff for this new session — NEVER alter, overwrite, or pass `replaces` against the prior session's or tool's handoff.
+3. If the user asks to resume a prior handoff from another session or tool (from the user-selected personal handoff candidates), ask them to pick one, open it with `memory_read(entry_id="<ref>")` (or `constella read --id <ref>` in the CLI), and treat that prior handoff as read-only background only. Start a distinct handoff for this new session — NEVER alter, overwrite, or pass `replaces` against the prior session's or tool's handoff.
 
 4. Call `memory_add` (see the `memory` skill for the tool's full name):
 

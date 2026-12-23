@@ -194,10 +194,10 @@ test('no-repo session start loads once, stays byte-identical across turns (promp
     const plugin = createConstellaPlugin();
     const handle = await plugin.setup(ctx);
 
-    // All 5 v2 tools registered
+    // All 6 v2 tools registered
     assert.deepEqual(
       [...tools.keys()].sort(),
-      ['constella_fetch', 'constella_forget', 'constella_recall', 'constella_save', 'constella_upload_session']
+      ['constella_fetch', 'constella_forget', 'constella_read', 'constella_recall', 'constella_save', 'constella_upload_session']
     );
 
     const contextHook = sessionHooks.get('context');
@@ -671,7 +671,7 @@ test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly w
 });
 
 test('OpenCode treats detected repositories as hints and permits a different explicit task target', async () => {
-  const srv = await startMockServer(() => ({body:{result:{sources:[]}}}));
+  const srv = await startMockServer(() => ({body:{result:{sources:[], handoff_candidates:[]}}}));
   try {
     const {ctx,tools,sessionHooks,toolHooks} = makeMockV2Context({apiUrl:srv.baseUrl,token:'cps_alice',userId:'alice',repo:'acme/site',directory:'/my/site',places:[{repo:'acme/site'}]});
     const plugin = await createConstellaPlugin().setup(ctx);
@@ -790,8 +790,16 @@ test('Phase 6 OpenCode: never sends "default" session_id, renders handoff_candid
     // Ordinary kind='handoff' does NOT render as ## Last Handoff; handoff_candidates renders as explicit pick list!
     const rendered = evt.system[0].text;
     assert.doesNotMatch(rendered, /## Last Handoff/);
-    assert.match(rendered, /## Recent Personal Handoffs \(not auto-loaded/);
+    assert.match(rendered, /## Recent Personal Handoffs \(not auto-loaded.*constella_read/);
     assert.match(rendered, /Previous Claude Code task/);
+
+    // `constella_read` opens a user-selected personal handoff candidate via MCP `memory_read`.
+    const readTool = tools.get('constella_read');
+    assert.ok(readTool, 'constella_read tool is registered');
+    await readTool.execute({ id: 'cand-1', scope: 'me' });
+    const readReq = srv.requests.at(-1);
+    assert.ok(readReq.url.endsWith('/tools/memory_read'));
+    assert.deepEqual(readReq.body.arguments, { entry_id: 'cand-1', scope: 'me' });
 
     // Saving a handoff with sessionId="default" never sends session_id="default" and mints an opaque task handle.
     await save.execute({ text: 'Task progress.', kind: 'handoff', places: [{ repo: 'acme/site' }] }, { sessionId: 'default' });
@@ -810,6 +818,44 @@ test('Phase 6 OpenCode: never sends "default" session_id, renders handoff_candid
     assert.equal(parentSave.session_id, 'oc_real_1');
     assert.equal(subSave.session_id, 'oc_real_1::sub:sub_9');
 
+    await plugin.dispose();
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Phase 6 OpenCode P1-4: retries mode="start" once without session_id against pre-Phase-6 servers', async () => {
+  const srv = await startMockServer((req) => {
+    if (req.url.endsWith('/tools/memory_recall')) {
+      if (req.body?.arguments?.session_id) {
+        return { body: { result: { sources: [] } } };
+      }
+      return {
+        body: {
+          result: {
+            sources: [{ id: 'r-legacy', tier: 'rule', kind: 'rule', title: 'Old Server Rule', text: 'Always check types.' }],
+          },
+        },
+      };
+    }
+    return { body: { result: {} } };
+  });
+
+  try {
+    const { ctx, sessionHooks } = makeMockV2Context({
+      apiUrl: srv.baseUrl,
+      token: 'cps_alice',
+      userId: 'user_alice',
+      repo: 'acme/site',
+      recallMode: 'hybrid',
+    });
+    const plugin = await createConstellaPlugin().setup(ctx);
+    const contextHook = sessionHooks.get('context');
+    const evt = { sessionId: 'oc_s1', system: [], messages: [] };
+    await contextHook(evt);
+    assert.equal(srv.requests.length, 2);
+    assert.equal('session_id' in srv.requests[1].body.arguments, false);
+    assert.match(evt.system[0].text, /Always check types\./);
     await plugin.dispose();
   } finally {
     await srv.close();

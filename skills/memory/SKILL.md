@@ -119,9 +119,9 @@ Branch and key files: ..."
 )
 ```
 
-Copy the ready-made per-session `id` and `session_id` printed in the session-start block (format `handoff:<tool>:<opaque-hash>`, never a shared branch fallback or placeholder such as `"default"`). Keep one summary per session even if the branch or affected repos change (`places` lists the affected repos). Never save a handoff as a decision.
+Copy the ready-made per-session `id` and `session_id` printed in the session-start block (format `handoff:<tool>:<opaque-hash>`, never a shared branch fallback or placeholder such as `"default"`). If your host has no session ID, capture the returned `memory_id` / `id` and pass it back on updates so this session keeps one handoff. Keep one summary per session even if the branch or affected repos change (`places` lists the affected repos). Never save a handoff as a decision.
 
-Use exactly those five parts. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. When the user asks to resume a prior handoff from another tool or session, show the authorized personal candidates (`handoff_candidates`), ask them to pick one, load it as read-only background, and start a distinct handoff for this new session — never alter or pass `replaces` against the prior handoff.
+Use exactly those five parts. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. When the user asks to resume a prior handoff from another tool or session, show the authorized personal candidates (`handoff_candidates`), ask them to pick one, open it with `memory_read(entry_id="<ref>")` as read-only background, and start a distinct handoff for this new session — never alter or pass `replaces` against the prior handoff.
 
 ## 9. "What did X do?" or "Where are we?"
 

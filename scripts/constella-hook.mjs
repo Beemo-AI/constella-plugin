@@ -43,7 +43,7 @@ import {
   siblingSection,
   startBlock,
 } from './lib/format.mjs';
-import { checkSave, needsPlace, placeQuestion } from './lib/guard.mjs';
+import { checkHandoffSave, checkSave, needsPlace, placeQuestion } from './lib/guard.mjs';
 import { detectHost, editedFiles, pickMode, readStdinJson } from './lib/input.mjs';
 import { detectRepo, filesByRepo, folderOf, readRepoConfig } from './lib/repo.mjs';
 import { folderBox, foldersOf, listRepos, recordRepo, recordRepos, scanChildren, shortDir } from './lib/repos.mjs';
@@ -101,6 +101,28 @@ function remaining(started, budget) {
   return Math.max(50, budget - (Date.now() - started) - SAFETY_MS);
 }
 
+/**
+ * Call `memory_recall` for `mode="start"`, retrying once WITHOUT `session_id` if an older
+ * pre-Phase-6 server treated `session_id` as a hard filter and returned empty `sources`
+ * with no `handoff_candidates` array.
+ */
+async function callStartRecall({ base, key, client, args, timeoutMs }) {
+  let res = await callTool({ base, key, client, name: 'memory_recall', args, timeoutMs });
+  if (
+    res.ok &&
+    res.result &&
+    Array.isArray(res.result.sources) &&
+    res.result.sources.length === 0 &&
+    !Array.isArray(res.result.handoff_candidates) &&
+    args &&
+    args.session_id
+  ) {
+    const { session_id: _dropped, ...legacyArgs } = args;
+    res = await callTool({ base, key, client, name: 'memory_recall', args: legacyArgs, timeoutMs });
+  }
+  return res;
+}
+
 /** SessionStart: recall this session's handoff (or explicit candidates), rules and repo items as one compact block. */
 async function runStart({ env, input, host, started, budget }) {
   const compact = input.source === 'compact';
@@ -151,11 +173,10 @@ async function runStart({ env, input, host, started, budget }) {
     scope: resolved.recallScope,
     ...(identity.sessionId ? { session_id: identity.sessionId } : {}),
   };
-  let res = await callTool({
+  let res = await callStartRecall({
     base,
     key,
     client: host,
-    name: 'memory_recall',
     args: startArgs,
     timeoutMs: remaining(started, budget),
   });
@@ -166,11 +187,10 @@ async function runStart({ env, input, host, started, budget }) {
     resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo, deniedTeam: true });
     fallback = buildFallback(resolved);
     fallbackOutput = fallback;
-    res = await callTool({
+    res = await callStartRecall({
       base,
       key,
       client: host,
-      name: 'memory_recall',
       args: { ...startArgs, scope: 'me' },
       timeoutMs: remaining(started, budget),
     });
@@ -293,13 +313,13 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact,
     ...(identity.sessionId ? { session_id: identity.sessionId } : {}),
   };
   Object.assign(args, implicitRepo(resolved.repo));
-  let res = await callTool({ base, key, client: host, name: 'memory_recall', args, timeoutMs: remaining(started, budget) });
+  let res = await callStartRecall({ base, key, client: host, args, timeoutMs: remaining(started, budget) });
   let current = box;
   if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
     rememberTeamAccessDenied(env, resolved.team);
     resolved = resolveRepoScope({ env, repoConfig: config, detectedRepo: '', deniedTeam: true });
     current = null;
-    res = await callTool({ base, key, client: host, name: 'memory_recall', args: { ...args, scope: 'me' }, timeoutMs: remaining(started, budget) });
+    res = await callStartRecall({ base, key, client: host, args: { ...args, scope: 'me' }, timeoutMs: remaining(started, budget) });
   }
   const sources = res.ok && res.result && Array.isArray(res.result.sources) ? res.result.sources : null;
   if (!sources) {
@@ -389,11 +409,11 @@ async function runFile({ env, input, host, started, budget }) {
       ...(identity.sessionId ? { session_id: identity.sessionId } : {}),
       ...(graphNeighbors ? { graph_neighbors: graphNeighbors } : {}),
     };
-    let res = await callTool({ base, key, client: host, name: 'memory_recall', args, timeoutMs: remaining(started, budget) });
+    let res = await callStartRecall({ base, key, client: host, args, timeoutMs: remaining(started, budget) });
     if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
       rememberTeamAccessDenied(env, resolved.team);
       resolved = resolveRepoScope({ env, repoConfig, detectedRepo: group.detected, deniedTeam: true });
-      res = await callTool({ base, key, client: host, name: 'memory_recall', args: { ...args, scope: 'me' }, timeoutMs: remaining(started, budget) });
+      res = await callStartRecall({ base, key, client: host, args: { ...args, scope: 'me' }, timeoutMs: remaining(started, budget) });
     }
     const sources = res.ok && res.result && Array.isArray(res.result.sources) ? res.result.sources : null;
     if (!sources) {
@@ -426,13 +446,18 @@ async function runFile({ env, input, host, started, budget }) {
  * A save made in a repo, or in a session that worked in one, that does not say where it applies: ask. Once per
  * memory and session, so the same save sent again goes through and nothing is lost over a missing label.
  */
-async function askPlace(env, input) {
+async function askPlace(env, input, host) {
   const args = input.tool_input;
   if (!needsPlace(args)) return { deny: false };
-  const state = loadState(env, input.session_id);
+  const identity = resolveSessionIdentity({ env, input, host });
+  const state = identity.state;
   const info = await detectRepo(input.cwd || process.cwd(), 400);
   const here = info.top ? resolveRepoScope({ env, repoConfig: readRepoConfig(info.top), detectedRepo: info.repo }).repo : '';
-  const repos = [...new Set([here, ...state.loaded].filter(Boolean))];
+  const loadedRepos = [...state.loaded];
+  if (input && (input.subagent_id || input.agent_id || input.fork_id || input.is_sidechain) && input.session_id) {
+    loadedRepos.push(...loadState(env, input.session_id).loaded);
+  }
+  const repos = [...new Set([here, ...loadedRepos].filter(Boolean))];
   const memory = createHash('sha256').update(JSON.stringify([args.id, args.title, args.text])).digest('hex').slice(0, 16);
   if (!repos.length || state.asked.has(askKey('save', memory))) return { deny: false };
   state.asked.add(askKey('save', memory));
@@ -443,14 +468,18 @@ async function askPlace(env, input) {
 
 /**
  * PreToolUse on Constella's memory_add: refuse a team save pinned to a repo that is personal, or another
- * team's, on this machine, and ask where a memory applies when the save leaves that out. Prints nothing
- * (allow) in every other case, including any error.
+ * team's, on this machine, guard per-session handoff identity, and ask where a memory applies when the
+ * save leaves that out. Prints nothing (allow) in every other case, including any error.
  */
 async function runSave({ env, input, host, started }) {
   let verdict = { deny: false };
   try {
     verdict = checkSave(env, input && input.tool_input, { cli: `node "${CLI_PATH}"` });
-    if (!verdict.deny) verdict = await askPlace(env, input || {});
+    if (!verdict.deny) {
+      const identity = resolveSessionIdentity({ env, input: input || {}, host });
+      verdict = checkHandoffSave(input && input.tool_input, identity);
+    }
+    if (!verdict.deny) verdict = await askPlace(env, input || {}, host);
   } catch {
     verdict = { deny: false };
   }

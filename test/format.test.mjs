@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { FILE_CAP, START_CAP, ageText, clip, fallbackBlock, fileBlock, handoffId, noRepoFallbackBlock, noRepoStartBlock, sessionHandoffId, startBlock } from '../scripts/lib/format.mjs';
+import { FILE_CAP, START_CAP, ageText, clip, fallbackBlock, fileBlock, noRepoFallbackBlock, noRepoStartBlock, sessionHandoffId, startBlock } from '../scripts/lib/format.mjs';
 
 import { formatStartBlock, formatFallbackBlock } from '../opencode/format.mjs';
 
@@ -55,20 +55,24 @@ describe('helpers', () => {
   });
 });
 
-describe('handoffId', () => {
-  test('only letters, digits and . _ : @ - survive; repo is lowercased', () => {
-    assert.equal(handoffId('Acme/Web-App', 'feat/login'), 'handoff:acme-web-app@feat-login');
-    assert.equal(handoffId('acme/widget', 'main'), 'handoff:acme-widget@main');
-    assert.equal(handoffId('group/sub/proj', 'Fix Bug#12'), 'handoff:group-sub-proj@Fix-Bug-12');
-    assert.equal(handoffId('a/b', ''), 'handoff:a-b@none');
-    assert.equal(handoffId('a/b', 'HEAD'), 'handoff:a-b@detached');
+describe('sessionHandoffId', () => {
+  test('derives deterministic opaque per-session handoff IDs and fresh handles for placeholders', () => {
+    const a = sessionHandoffId({ host: 'claude-code', sessionId: 'sess-1' });
+    const b = sessionHandoffId({ host: 'claude-code', sessionId: 'sess-1' });
+    const c = sessionHandoffId({ host: 'claude-code', sessionId: 'sess-2' });
+    assert.equal(a, b);
+    assert.notEqual(a, c);
+    assert.match(a, /^handoff:claude-code:[0-9a-f]{24}$/);
+    const d1 = sessionHandoffId({ host: 'opencode', sessionId: 'default' });
+    const d2 = sessionHandoffId({ host: 'opencode', sessionId: 'default' });
+    assert.notEqual(d1, d2);
+    assert.match(d1, /^handoff:opencode:task_[0-9a-f]{24}$/);
   });
 
   test('always matches the server rule and is at most 128 characters', () => {
-    const id = handoffId('owner/'.repeat(30), 'branch/'.repeat(30));
+    const id = sessionHandoffId({ host: 'ö/ü', handle: 'x'.repeat(200) });
     assert.ok(id.length <= 128);
     assert.match(id, /^[A-Za-z0-9._:@-]{1,128}$/);
-    assert.match(handoffId('ö/ü', 'ç'), /^[A-Za-z0-9._:@-]+$/);
   });
 });
 
