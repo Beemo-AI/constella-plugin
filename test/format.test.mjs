@@ -240,9 +240,31 @@ test('paired repository labels survive startup, handoff, file and OpenCode rende
     assert.match(text, /Repos acme\/service:login\/, acme\/site/);
     assert.match(text, /Project Acme/);
   }
+  const fnSrc = {
+    id: 'fn1', tier: 'file', text: 'Keep commit lock atomic.',
+    places: [{ repo: 'acme/service', path: 'core/commit.py', function_name: 'commit_proposal' }],
+  };
+  assert.match(fileBlock({ repo: 'acme/service', files: ['core/commit.py'], sources: [fnSrc] }), /Repos acme\/service:core\/commit\.py#commit_proposal/);
+
   const links = startBlock({repo: 'acme/service', sources:[{id:'s',text:'Slack guidelines'}]});
   assert.match(links, /Slack guidelines/);
   assert.match(links, /context_repos/);
   assert.match(links, /general principles from Slack/);
   assert.doesNotMatch(links, /Decisions and notes for this repo/);
+
+  const skill = fs.readFileSync(path.join(ROOT, 'skills', 'memory', 'SKILL.md'), 'utf8');
+  const snippet = fs.readFileSync(path.join(ROOT, 'AGENTS.snippet.md'), 'utf8');
+  for (const [label, body] of [
+    ['startBlock', startBlock({ repo: 'acme/service', branch: 'main', sources: [] })],
+    ['noRepoStartBlock', noRepoStartBlock({ folder: 'work', sources: [] })],
+    ['opencode start', formatStartBlock({ sources: [] }).text],
+    ['opencode fallback', formatFallbackBlock()],
+    ['SKILL.md', skill],
+    ['AGENTS.snippet.md', snippet],
+  ]) {
+    assert.match(body, /subject/i, `${label} mentions subject`);
+    assert.match(body, /function_name/, `${label} mentions function_name`);
+    assert.match(body, /places=\[\]|`\[\]`/, `${label} mentions empty places=[]`);
+    assert.match(body, /current tab, working directory/i, `${label} forbids guessing from tab/cwd/edit`);
+  }
 });

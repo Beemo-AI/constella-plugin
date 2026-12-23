@@ -690,11 +690,58 @@ test('OpenCode treats detected repositories as hints and permits a different exp
     const edit = toolHooks.get('execute.before');
     await edit({sessionId:'s',tool:'edit',args:{filePath:'/other/cloud/private.ts'}});
     await edit({sessionId:'s',tool:'edit',args:{filePath:'../other/private.ts'}});
+    await edit({sessionId:'s',tool:'edit',args:{filePath:'/my/site/.git/config'}});
     await edit({sessionId:'s',tool:'edit',args:{filePath:'/my/site/src/login.ts'}});
     assert.equal(srv.requests.length, 4);
     assert.deepEqual(srv.requests.at(-1).body.arguments.files, ['src/login.ts']);
     await tools.get('constella_save').execute({text:'General preference',places:[]}, {sessionId:'s'});
-    assert.equal(srv.requests.at(-1).body.arguments.places, undefined);
+    assert.deepEqual(srv.requests.at(-1).body.arguments.places, []);
     await plugin.dispose();
   } finally { await srv.close(); }
+});
+
+test('OpenCode constella_save forwards optional subject, preserves places:[], and never injects detectedRepo from cwd when places is omitted', async () => {
+  const srv = await startMockServer(() => ({ body: { result: { id: 'm-1', updated: false } } }));
+  try {
+    const { ctx, tools } = makeMockV2Context({
+      apiUrl: srv.baseUrl,
+      token: 'cps_alice',
+      userId: 'alice',
+      repo: 'acme/site',
+      directory: '/my/site',
+      recallMode: 'tools',
+    });
+    const plugin = await createConstellaPlugin().setup(ctx);
+    const save = tools.get('constella_save');
+    assert.ok('subject' in save.input.properties);
+
+    // 1. Omitted places inside a git repo must NOT auto-inject [{ repo: 'acme/site' }] from working directory.
+    await save.execute({ text: 'Always write concise PR summaries.', subject: 'PR style' }, { sessionId: 's1' });
+    const omittedArgs = srv.requests.at(-1).body.arguments;
+    assert.equal(omittedArgs.subject, 'PR style');
+    assert.equal('places' in omittedArgs, false);
+
+    // 2. Explicit global preference places: [] is preserved verbatim.
+    await save.execute({ text: 'Prefer dark mode.', subject: 'Editor preferences', places: [] }, { sessionId: 's1' });
+    const globalArgs = srv.requests.at(-1).body.arguments;
+    assert.equal(globalArgs.subject, 'Editor preferences');
+    assert.deepEqual(globalArgs.places, []);
+
+    // 3. Canonical code place with repo, path, and function_name + cross-repo separate place objects pass through intact.
+    const places = [
+      { repo: 'acme/backend', path: 'core/new_brain/commit.py', function_name: 'commit_proposal' },
+      { repo: 'acme/web', path: 'src/api/memory.ts' },
+    ];
+    await save.execute(
+      { text: 'Keep payload schema aligned across backend and web.', subject: 'Memory sync contract', kind: 'decision', places },
+      { sessionId: 's1' },
+    );
+    const codeArgs = srv.requests.at(-1).body.arguments;
+    assert.equal(codeArgs.subject, 'Memory sync contract');
+    assert.deepEqual(codeArgs.places, places);
+
+    await plugin.dispose();
+  } finally {
+    await srv.close();
+  }
 });

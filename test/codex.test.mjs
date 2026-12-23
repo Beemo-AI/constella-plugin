@@ -107,7 +107,11 @@ describe('Codex', () => {
     assert.equal(res.stderr, '');
     const out = JSON.parse(res.stdout).hookSpecificOutput;
     assert.equal(out.permissionDecision, 'deny');
+    assert.equal('updatedInput' in out, false);
     assert.ok(out.permissionDecisionReason.includes('places=[{"repo": "acme/widget"}]'));
+    assert.ok(out.permissionDecisionReason.includes('subject='));
+    assert.ok(out.permissionDecisionReason.includes('"function_name"'));
+    assert.match(out.permissionDecisionReason, /current tab, or a recent edit alone/);
     assert.equal((await runHook('save', input, env)).stdout, '');
   });
 

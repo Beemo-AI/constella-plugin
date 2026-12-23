@@ -126,17 +126,18 @@ function safeId(sessionId) {
 }
 
 /**
- * Load one session's state. Returns { file, asked: Set<"repo|folder">, shown: Set<id>, loaded: Set<repo> };
- * empty sets when new or unreadable.
+ * Load one session's state. Returns { file, asked: Set<"repo|folder">, shown: Set<id>, loaded: Set<repo>, edited: Set<"repo|rel"> };
+ * empty sets when new or unreadable. `edited` is strictly an advisory record of verified repo-relative edits in this session.
  */
 export function loadState(env, sessionId) {
   const file = path.join(dataDir(env), 'sessions', `${safeId(sessionId)}.json`);
-  const state = { file, asked: new Set(), shown: new Set(), loaded: new Set() };
+  const state = { file, asked: new Set(), shown: new Set(), loaded: new Set(), edited: new Set() };
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (Array.isArray(raw.asked)) raw.asked.forEach((f) => typeof f === 'string' && state.asked.add(f));
     if (Array.isArray(raw.shown)) raw.shown.forEach((id) => typeof id === 'string' && state.shown.add(id));
     if (Array.isArray(raw.loaded)) raw.loaded.forEach((r) => typeof r === 'string' && state.loaded.add(r));
+    if (Array.isArray(raw.edited)) raw.edited.forEach((e) => typeof e === 'string' && state.edited.add(e));
   } catch {
     /* new session or unreadable file: start empty */
   }
@@ -152,6 +153,7 @@ export function saveState(state) {
       asked: [...state.asked].slice(-500),
       shown: [...state.shown].slice(-1000),
       loaded: [...(state.loaded || [])].slice(-50),
+      edited: [...(state.edited || [])].slice(-100),
       saved_at: Date.now(),
     };
     fs.writeFileSync(tmp, JSON.stringify(body));

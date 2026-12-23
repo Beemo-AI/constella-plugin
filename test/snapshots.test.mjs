@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
-import { CLI, cleanEnv, fakeApi, FAKE_KEY, removeDir, run, tempDir } from './helpers.mjs';
+import { CLI, cleanEnv, fakeApi, FAKE_KEY, makeRepo, removeDir, run, tempDir } from './helpers.mjs';
 
 const session = '01987654-bbbb-cccc-dddd-eeeeeeeeeeee';
 const episode = '01234567-8888-9000-abcd-123456789abc';
@@ -268,4 +268,98 @@ test('share and revoke only the requested episode and team with no transcript',a
   assert.equal((await cli(...args,'--team','t_sales','--revoke')).code,0);
   assert.deepEqual(api.requests.map(r=>r.url),['share','revoke'].map(action=>'/platform/v1/me/coding-snapshots/'+episode+'/'+action));
   for(const r of api.requests) assert.deepEqual(r.body,{team_id:'t_sales'});
+});
+
+test('Claude snapshot attaches verified per-turn edited paths from tool_use inputs only and drops unsafe/multi-repo/post-command edits', async t => {
+  const { api, write, cli } = await setup(t, 'claude-code');
+  const repoA = makeRepo({ remote: 'https://github.com/fullbloom/api.git', branch: 'main' });
+  const repoB = makeRepo({ remote: 'https://github.com/fullbloom/web.git', branch: 'main' });
+  t.after(() => { removeDir(repoA.parent); removeDir(repoB.parent); });
+  fs.mkdirSync(path.join(repoA.dir, 'core'), { recursive: true });
+  fs.mkdirSync(path.join(repoB.dir, 'src'), { recursive: true });
+
+  const row = (role, content, cwd = repoA.dir) => ({ sessionId: session, type: role, cwd, message: { role, content } });
+  write([
+    row('user', 'Tighten auth commit logic.'),
+    // Tool-use-only row + unsafe/outside/secret/read inputs -> only safe repo-relative Edit path survives on the next assistant turn.
+    row('assistant', [
+      { type: 'tool_use', name: 'Read', input: { file_path: path.join(repoA.dir, 'core/read_only.py') } },
+      { type: 'tool_use', name: 'Edit', input: { file_path: path.join(repoA.dir, 'core/commit.py'), old_string: 'a', new_string: 'b' } },
+      { type: 'tool_use', name: 'Write', input: { file_path: path.join(repoA.dir, '.env'), content: 'X=1' } },
+      { type: 'tool_use', name: 'Write', input: { file_path: path.join(repoA.dir, '.git/config'), content: 'x' } },
+      { type: 'tool_use', name: 'Edit', input: { file_path: '/tmp/outside-any-repo.py' } },
+      { type: 'tool_use', name: 'Edit', input: { file_path: path.join(repoA.dir, '../../etc/passwd') } },
+    ]),
+    // Tool output mentioning another file must never be parsed as an edit.
+    row('user', [{ type: 'tool_result', content: `Updated ${path.join(repoA.dir, 'core/from_output.py')}` }]),
+    row('assistant', [{ type: 'text', text: 'Updated commit locking to recheck places.' }]),
+    // Multi-repo turn (both repoA and repoB edited in same turn) -> ambiguous, drop repo/paths.
+    row('user', 'Sync login across api and web.'),
+    row('assistant', [
+      { type: 'text', text: 'Synced both services.' },
+      { type: 'tool_use', name: 'Edit', input: { file_path: path.join(repoA.dir, 'core/auth.py') } },
+      { type: 'tool_use', name: 'Edit', input: { file_path: path.join(repoB.dir, 'src/login.ts') } },
+    ]),
+    row('user', '/generate-memory'),
+    // Post-command edit must never mutate any prefix turn.
+    row('assistant', [{ type: 'tool_use', name: 'Edit', input: { file_path: path.join(repoA.dir, 'core/after_command.py') } }]),
+  ]);
+
+  const res = await cli('generate-memory', '--repo', 'fullbloom/api', '--repo', 'fullbloom/web');
+  assert.equal(res.code, 0, res.stdout);
+  const { turns } = api.requests[0].body;
+  assert.deepEqual(turns, [
+    { role: 'user', text: 'Tighten auth commit logic.' },
+    { role: 'assistant', text: 'Updated commit locking to recheck places.', repo: 'fullbloom/api', paths: ['core/commit.py'] },
+    { role: 'user', text: 'Sync login across api and web.' },
+    { role: 'assistant', text: 'Synced both services.' },
+  ]);
+});
+
+test('Codex snapshot extracts apply_patch inputs, caps at 50 paths per turn, filters unrequested repos, and ignores tool output', async t => {
+  const { api, write, cli } = await setup(t, 'codex');
+  const repoA = makeRepo({ remote: 'git@github.com:Fullbloom/API.git', branch: 'main' });
+  const repoOther = makeRepo({ remote: 'git@github.com:Private/Other.git', branch: 'main' });
+  t.after(() => { removeDir(repoA.parent); removeDir(repoOther.parent); });
+  fs.mkdirSync(path.join(repoA.dir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(repoOther.dir, 'src'), { recursive: true });
+
+  const manyPatch = [
+    '*** Begin Patch',
+    ...Array.from({ length: 62 }, (_, i) => `*** Update File: src/file_${String(i).padStart(2, '0')}.py`),
+    '*** Update File: .env.local',
+    '*** Update File: certs/private.pem',
+    '*** Update File: ../../outside.py',
+    '*** End Patch',
+  ].join('\n');
+
+  const otherPatch = [
+    '*** Begin Patch',
+    `*** Update File: ${path.join(repoOther.dir, 'src/secret_repo.py')}`,
+    '*** End Patch',
+  ].join('\n');
+
+  write([
+    { type: 'session_meta', payload: { id: session, cwd: repoA.dir } },
+    codex('Refactor all handlers.'),
+    { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', input: manyPatch } },
+    { type: 'response_item', payload: { type: 'function_call_output', output: '*** Update File: src/leaked_from_output.py' } },
+    { type: 'event_msg', payload: { type: 'agent_message', message: 'Refactored handlers.' } },
+    // Second exchange touches an unrequested repo -> dropped when --repo fullbloom/api is specified.
+    codex('Also note another repo.'),
+    { type: 'response_item', payload: { type: 'function_call', name: 'apply_patch', arguments: JSON.stringify({ patch: otherPatch }) } },
+    { type: 'event_msg', payload: { type: 'agent_message', message: 'Done.' } },
+    manual,
+  ]);
+
+  const res = await cli('generate-memory', '--repo', 'fullbloom/api');
+  assert.equal(res.code, 0, res.stdout);
+  const { turns } = api.requests[0].body;
+  assert.equal(turns.length, 4);
+  assert.equal(turns[1].repo, 'fullbloom/api');
+  assert.equal(turns[1].paths.length, 50);
+  assert.equal(turns[1].paths[0], 'src/file_00.py');
+  assert.equal(turns[1].paths[49], 'src/file_49.py');
+  assert.ok(!turns[1].paths.some((p) => p.includes('.env') || p.includes('.pem') || p.includes('outside') || p.includes('leaked_from_output')));
+  assert.deepEqual(turns[3], { role: 'assistant', text: 'Done.' });
 });

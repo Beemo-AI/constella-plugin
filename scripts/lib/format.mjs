@@ -164,14 +164,14 @@ function howToUse(repo, branch, saveTo, { recallScope = '', teamBox = '' } = {})
   if (teamBox) {
     const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
     return [
-      `How to use: recall more with memory_recall(context_repos=["${r}"], scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., places=[{"repo": "${r}", "path": "..."}], to="${to}"). Keep personal preferences and notes to self in to="me". ${userMemRule}`,
+      `How to use: recall more with memory_recall(context_repos=["${r}"], scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., subject="...", places=[{"repo": "${r}", "path": "...", "function_name": "..."}], to="${to}") (omit path/function_name when broader; places=[] for global preferences). Keep personal preferences and notes to self in to="me". ${userMemRule}`,
       `Before stopping or switching tools, save a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me") (pass to="${to}" only if asked to share with the team).`,
       CODING_GUIDANCE,
       BUILD_DOCS_LINE,
     ].join('\n');
   }
   return [
-    `How to use: recall more with memory_recall(context_repos=["${r}"], query="..."). Save decisions with memory_add(kind="decision", text="...", places=[{"repo": "${r}", "path": "..."}], to="${to}"). ${userMemRule}`,
+    `How to use: recall more with memory_recall(context_repos=["${r}"], query="..."). Save decisions with memory_add(kind="decision", subject="...", text="...", places=[{"repo": "${r}", "path": "...", "function_name": "..."}], to="${to}") (omit path/function_name when broader; places=[] for global preferences). ${userMemRule}`,
     `Before stopping or switching tools, save a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="${to}"). If another tool saved the same task on this branch, also pass replaces=<its id>.`,
     CODING_GUIDANCE,
     BUILD_DOCS_LINE,
@@ -356,7 +356,7 @@ export function noRepoStartBlock({
   if (!list.length) list.push('No repos seen on this machine yet. Use verified local or remote targets. Load them with memory_recall(context_repos=["owner/name"], mode="start").');
   const userMemRule = 'When the user says "remember", "forget", "update", etc. about something not implementation-related, log/update/forget it in Constella (memory_add, replaces=<id>, or memory_forget). For Constella teams/invites, use the constella:team skill.';
   const footer = [
-    `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(context_repos=[...], query="...") and that repo's scope. Save a decision about a repo with places=[{"repo": "<repo>", "path": "..."}] and THAT repo's save target. Memories not about one repo go to to="me". ${userMemRule}`,
+    `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(context_repos=[...], query="...") and that repo's scope. Save a decision about a repo with subject="..." and places=[{"repo": "<repo>", "path": "...", "function_name": "..."}] (omit path/function_name when broader; one place per repo for cross-repo contracts) and THAT repo's save target. Global preferences use places=[] and to="me". ${userMemRule}`,
     'Before stopping or switching tools, save a handoff for each repo you changed: memory_add(kind="handoff", id="handoff:<repo with / turned into ->@<branch>", places=[{"repo": "<repo>"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me").',
     CODING_GUIDANCE,
     BUILD_DOCS_LINE,

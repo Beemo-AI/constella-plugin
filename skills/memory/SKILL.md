@@ -62,18 +62,20 @@ If a save comes back asking where the memory applies, save it again with `places
 
 How to write it:
 
-- One fact per memory. Record the documented reason when available. Keep an unconfirmed suggestion in the personal handoff under Open questions.
+- One fact per memory. Record the decision with its documented reason when available. Keep an unconfirmed suggestion in the personal handoff under Open questions.
+- `subject`: pass a short stable subject name so related facts share one entry (for example, `subject="Constella memory grouping"` can hold one rule for `core/new_brain/commit.py` and an extraction rule for `core/new_brain/extract.py`).
 - `kind`: one of `rule`, `decision`, `lesson`, `fact`, `todo`, `question`.
-- `places`: always say where it applies, going by what the memory says and not by the folder you are in.
-  - True in one repo: `[{"repo": "owner/name", "path": "src/api/"}]`. Leave out `path` when it is about the whole repo. Give one item per repo it applies to.
-  - True everywhere, such as a personal preference: `[]`.
+- `places`: always say where it applies, using the narrowest locations supported by what the memory actually says — never assign a repo or file by current tab, working directory, or recent edit alone.
+  - True in one repo/folder/file/function: `[{"repo": "owner/name", "path": "core/new_brain/commit.py", "function_name": "commit_proposal"}]`. Always pair `path` and `function_name` with `repo`; omit `path` or `function_name` when the rule applies more broadly.
+  - Explicit cross-repo contract: pass a separate place object for each confirmed repo (`[{"repo": "acme/api", "path": "src/auth.py"}, {"repo": "acme/web", "path": "src/login.ts"}]`).
+  - True everywhere, such as a global personal preference: `[]`.
   - About something that is not a repo: `[{"kind": "client", "key": "north"}]`.
 - `id`: a short stable slug, like `auth-token-refresh`. Saving the same `id` again updates it.
 - `to`: follow the personal vs. team split above. When unsure, `"me"`.
 
 Example:
 
-`memory_add(kind="decision", id="db-migrations-alembic", text="Table changes go through Alembic migrations, never startup code, because startup changes ran twice on two servers and broke a deploy.", places=[{"repo": "acme/api", "path": "db/"}], to="me")`
+`memory_add(kind="decision", id="db-migrations-alembic", subject="Backend database migrations", text="Table changes go through Alembic migrations, never startup code, because startup changes ran twice on two servers and broke a deploy.", places=[{"repo": "acme/api", "path": "db/", "function_name": "run_migrations"}], to="me")`
 
 ## 4. What not to save
 

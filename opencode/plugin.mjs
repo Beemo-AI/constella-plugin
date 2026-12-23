@@ -365,7 +365,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
             },
             places: {
               type: 'array',
-              description: 'Optional code places ({repo, path}) or non-code places ({kind, key} e.g. role, client, task, topic).',
+              description: 'Optional code places ({repo, path, function_name}) or non-code places ({kind, key} e.g. role, client, task, topic).',
               items: { type: 'object' },
             },
             kinds: {
@@ -446,6 +446,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           type: 'object',
           properties: {
             text: { type: 'string', description: 'The clear, self-contained memory to save.' },
+            subject: { type: 'string', description: 'Short stable subject that groups related memories (e.g. "Constella memory grouping").' },
             title: { type: 'string', description: 'Short descriptive title.' },
             kind: {
               type: 'string',
@@ -459,7 +460,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
             },
             places: {
               type: 'array',
-              description: 'Pass [] for general guidance. One code place per applicable repository ({repo, path, function_name}) or non-code places ({kind, key} such as role, client, task, topic).',
+              description: 'Pass [] for a global preference true everywhere. For code, pass one object per applicable repo ({repo, path, function_name} with path/function_name paired with repo). For non-code, pass {kind, key} (role, client, task, topic). Never assign a repo or file from cwd, open tab, or recent edit alone.',
               items: { type: 'object' },
             },
             tags: { type: 'array', items: { type: 'string' } },
@@ -478,6 +479,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
             agent: config.agent,
             session_id: sid,
           };
+          if (typeof input?.subject === 'string' && input.subject.trim()) args.subject = input.subject.trim();
           if (input?.title) args.title = String(input.title);
           if (input?.kind) args.kind = String(input.kind);
           if (Array.isArray(input?.tags) && input.tags.length) args.tags = input.tags;
@@ -486,11 +488,9 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           if (input?.both_hold) args.both_hold = String(input.both_hold);
 
           if (Array.isArray(input?.places)) {
-            if (input.places.length) args.places = input.places;
+            args.places = input.places;
           } else if (config.defaultPlaces.length) {
             args.places = config.defaultPlaces;
-          } else if (detectedRepo) {
-            args.places = [{ repo: detectedRepo }];
           }
 
           const res = await client.callTool('memory_add', args);
@@ -654,6 +654,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       const relative = root ? path.relative(root, path.resolve(cwd, rawPath)) : path.normalize(rawPath);
       if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
       const file = relative.split(path.sep).join('/');
+      if (file === '.git' || file.startsWith('.git/')) return;
       const sid = sessionIdFrom(event);
       const st = getSession(sid);
       const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '.';

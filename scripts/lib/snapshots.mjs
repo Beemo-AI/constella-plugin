@@ -7,12 +7,24 @@ import { parseArgs } from 'node:util';
 import { apiBase, apiKey, callMe, DEFAULT_API } from './api.mjs';
 import { sameServer } from './credentials.mjs';
 import { scrub } from './debug.mjs';
-import { normalizeRepo, normalizeTeamBox } from './repo.mjs';
+import { editedFilesFromToolCall } from './input.mjs';
+import {
+  filesByRepo,
+  isSensitiveRelPath,
+  isValidRepoSlug,
+  normalizeRepo,
+  normalizeSafeRelPath,
+  normalizeTeamBox,
+  readRepoConfig,
+} from './repo.mjs';
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const COMMAND = /^(?:[/$](?:constella[:/])?generate-memory|\[\$(?:constella[:/])?generate-memory\]\([^()\r\n]*\/generate-memory\/SKILL\.md\))(?:\s+--repo\s+[\w./-]+)*$/i;
 const CLAUDE_COMMAND = /^(?:<command-(name|message)>\s*\/?(?:constella:)?generate-memory\s*<\/command-\1>\s*){1,2}(?:<command-args>\s*(?:--repo\s+[\w./-]+\s*)*<\/command-args>)?$/;
 const SECRET = /-----BEGIN (?:[\w ]+ )?PRIVATE KEY-----|\b(?:cps_|sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]{8,}|(?:password|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?[^\s"']{4,}/i;
+const MAX_TURN_PATHS = 50;
+const MAX_TOTAL_PATH_CHARS = 50000;
+const MAX_RAW_EDITS_PER_EVENT = 200;
 const unavailable = 'No verified current session transcript. Run generate-memory from the open Codex or Claude Code session.';
 const fail = error => ({ ok: false, error });
 
@@ -77,10 +89,50 @@ function sameTurn(a, b) {
   return a.role === b.role && a.text === b.text && Boolean(a.attachments) === Boolean(b.attachments);
 }
 
+/** Extract edited file paths strictly from Codex edit tool-call INPUT records (never tool outputs or commands). */
+function codexEditPaths(row, id) {
+  const p = row?.payload;
+  if (!p || typeof p !== 'object') return [];
+  if (p.thread_id !== undefined && p.thread_id !== id) throw new Error(unavailable);
+  if (row.type === 'response_item') {
+    if (p.type === 'function_call' && p.name === 'apply_patch') {
+      let args = p.arguments;
+      if (typeof args === 'string') {
+        try {
+          args = JSON.parse(args);
+        } catch {
+          args = args.includes('*** Begin Patch') ? { patch: args } : null;
+        }
+      }
+      return editedFilesFromToolCall('apply_patch', args, { max: MAX_RAW_EDITS_PER_EVENT });
+    }
+    if (p.type === 'custom_tool_call' && p.name === 'apply_patch') {
+      const inp = typeof p.input === 'string' ? { patch: p.input } : p.input;
+      return editedFilesFromToolCall('apply_patch', inp, { max: MAX_RAW_EDITS_PER_EVENT });
+    }
+    return [];
+  }
+  if (row.type === 'event_msg') {
+    if (p.type === 'patch_apply_begin' && p.changes && typeof p.changes === 'object' && !Array.isArray(p.changes)) {
+      return Object.keys(p.changes)
+        .filter((k) => typeof k === 'string' && k.trim())
+        .slice(0, MAX_RAW_EDITS_PER_EVENT);
+    }
+    if (p.type === 'item_completed' && p.item?.type === 'FileChange' && Array.isArray(p.item.changes)) {
+      return p.item.changes
+        .map((c) => (c && typeof c.path === 'string' ? c.path.trim() : ''))
+        .filter(Boolean)
+        .slice(0, MAX_RAW_EDITS_PER_EVENT);
+    }
+  }
+  return [];
+}
+
 /** Verify the session before yielding text. Conflicting display records invalidate the entire snapshot. */
 async function* visibleTurns(lines, agent, id) {
   const seen = new Map();
   let mode, previous, startedUser, lastUserId;
+  let sessionCwd = '';
   for await (const line of lines) {
     if (!line.trim()) continue;
     const row = JSON.parse(line);
@@ -96,11 +148,24 @@ async function* visibleTurns(lines, agent, id) {
       if (row.payload.id !== id || !['legacy', 'paginated'].includes(history_mode) ||
           (mode && mode !== history_mode)) throw new Error(unavailable);
       mode = history_mode;
+      if (typeof row.payload.cwd === 'string' && path.isAbsolute(row.payload.cwd)) sessionCwd = row.payload.cwd;
+      continue;
+    }
+    if (row.type === 'response_item') {
+      if (!mode) continue;
+      const edits = codexEditPaths(row, id);
+      if (edits.length) yield { role: 'assistant', text: '', edits, cwd: sessionCwd, editsOnly: true };
       continue;
     }
     if (row.type !== 'event_msg') continue;
     const msg = row.payload;
     if (typeof msg?.type !== 'string' || (msg.thread_id !== undefined && msg.thread_id !== id)) throw new Error(unavailable);
+    const eventEdits = codexEditPaths(row, id);
+    if (eventEdits.length) {
+      if (!mode) throw new Error(unavailable);
+      yield { role: 'assistant', text: '', edits: eventEdits, cwd: sessionCwd, editsOnly: true };
+      continue;
+    }
     const turn = codexTurn(msg);
     if (!turn) continue;
     if (!mode) throw new Error(unavailable);
@@ -154,10 +219,88 @@ function claudeTurn(row) {
   if (row.type === 'user' && Array.isArray(parts) && parts.length && parts.every(p => p?.type === 'image')) {
     return { role: 'user', text: '', attachments: true };
   }
+  const edits = [];
+  if (row.type === 'assistant' && Array.isArray(parts)) {
+    for (const part of parts) {
+      if (part?.type === 'tool_use' && typeof part.name === 'string' && part.input && typeof part.input === 'object') {
+        for (const p of editedFilesFromToolCall(part.name, part.input, { max: MAX_RAW_EDITS_PER_EVENT })) {
+          if (!edits.includes(p)) edits.push(p);
+        }
+      }
+    }
+  }
+  const cwd = typeof row.cwd === 'string' && path.isAbsolute(row.cwd) ? row.cwd : '';
   const text = Array.isArray(parts) ? parts.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('\n') : parts;
   if (row.type === 'user' && (typeof text !== 'string' || !text.trim())) throw new Error(unavailable);
   const attachments = Array.isArray(parts) && parts.some(p => p?.type !== 'text' || typeof p.text !== 'string');
-  return typeof text === 'string' ? { role: row.type, text, attachments } : null;
+  if (row.type === 'assistant' && edits.length && (typeof text !== 'string' || !text.trim())) {
+    return { role: 'assistant', text: '', attachments, edits, cwd, editsOnly: true };
+  }
+  return typeof text === 'string' ? { role: row.type, text, attachments, ...(edits.length ? { edits, cwd } : {}) } : null;
+}
+
+/**
+ * Resolve verified edited repo-relative paths per turn for the authorized prefix.
+ * Keeps paths only when they resolve cleanly inside one verified git repo (and match `--repo` when supplied).
+ * Drops absolute paths outside repos, traversal, `.git/`, credentials, multi-repo ambiguous turns, and guesses.
+ * Caps each turn to at most 50 unique paths and total snapshot path chars to 50,000.
+ */
+async function resolveTurnLocations(prefix, allowedRepos, env) {
+  const out = [];
+  let totalPathChars = 0;
+  for (const turn of prefix) {
+    const baseTurn = { role: turn.role, text: turn.text };
+    if (!turn.editBatches || !turn.editBatches.length) {
+      out.push(baseTurn);
+      continue;
+    }
+    const byCwd = new Map();
+    for (const batch of turn.editBatches) {
+      const key = typeof batch.cwd === 'string' ? batch.cwd : '';
+      if (!byCwd.has(key)) byCwd.set(key, []);
+      const bucket = byCwd.get(key);
+      for (const rawPath of batch.paths || []) {
+        if (typeof rawPath === 'string' && rawPath.trim() && !bucket.includes(rawPath.trim()) && bucket.length < MAX_RAW_EDITS_PER_EVENT) {
+          bucket.push(rawPath.trim());
+        }
+      }
+    }
+    const allVerifiedRepos = new Set();
+    const repoPaths = new Map();
+    for (const [batchCwd, rawPaths] of byCwd.entries()) {
+      if (!rawPaths.length) continue;
+      const groups = await filesByRepo(rawPaths, batchCwd, { limit: MAX_RAW_EDITS_PER_EVENT });
+      for (const group of groups) {
+        const repoConfig = readRepoConfig(group.top);
+        const repo = (repoConfig && repoConfig.repo) || group.detected;
+        allVerifiedRepos.add(repo || group.top);
+        if (!isValidRepoSlug(repo)) continue;
+        if (allowedRepos.length > 0 && !allowedRepos.includes(repo)) continue;
+        for (const rel of group.rels) {
+          const safe = normalizeSafeRelPath(rel);
+          if (!safe || isSensitiveRelPath(safe)) continue;
+          if (SECRET.test(safe) || scrub(safe, env) !== safe) continue;
+          if (!repoPaths.has(repo)) repoPaths.set(repo, []);
+          const list = repoPaths.get(repo);
+          if (!list.includes(safe)) list.push(safe);
+        }
+      }
+    }
+    if (allVerifiedRepos.size !== 1 || repoPaths.size !== 1) {
+      out.push(baseTurn);
+      continue;
+    }
+    const [[soleRepo, candidates]] = repoPaths.entries();
+    const kept = [];
+    for (const p of candidates) {
+      if (kept.length >= MAX_TURN_PATHS) break;
+      if (totalPathChars + p.length > MAX_TOTAL_PATH_CHARS) break;
+      kept.push(p);
+      totalPathChars += p.length;
+    }
+    out.push(kept.length ? { ...baseTurn, repo: soleRepo, paths: kept } : baseTurn);
+  }
+  return out;
 }
 
 /** Require an explicit standalone command in the current user turn, never an agent's suggestion. */
@@ -167,23 +310,43 @@ function invocation(text, agent) {
 }
 
 /** Parse only the snapshot prefix, withholding the command and any work that follows it. */
-async function readSnapshot({ file, id, agent }, env) {
+async function readSnapshot({ file, id, agent }, env, allowedRepos = []) {
   const input = fs.createReadStream(file, { flags: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) });
   const lines = readline.createInterface({ input, crlfDelay: Infinity });
   const turns = [];
   const oversized = 'Snapshot too large. Save a shorter handoff instead.';
   let end = -1, chars = 0, tooLarge = false;
+  let pendingEdits = [];
+  let exchangeStart = 0;
+  const flushPendingToPreviousAssistant = () => {
+    if (!pendingEdits.length) return;
+    const lastIdx = turns.length - 1;
+    if (lastIdx >= exchangeStart && turns[lastIdx]?.role === 'assistant') {
+      turns[lastIdx].editBatches.push(...pendingEdits);
+    }
+    pendingEdits = [];
+  };
   try {
     for await (const turn of visibleTurns(lines, agent, id)) {
+      if (turn.editsOnly) {
+        if (!tooLarge && Array.isArray(turn.edits) && turn.edits.length) {
+          pendingEdits.push({ paths: turn.edits, cwd: turn.cwd || '' });
+        }
+        continue;
+      }
       const text = turn.text.trim();
       if (turn.role === 'user') {
         if (!turn.attachments && invocation(text, agent)) {
           if (tooLarge) return fail(oversized);
+          flushPendingToPreviousAssistant();
           end = turns.length;
+          exchangeStart = turns.length;
           continue;
         }
+        flushPendingToPreviousAssistant();
         // Host wrappers and image-only messages also supersede prior consent.
         end = -1;
+        exchangeStart = turns.length;
         if (/^(?:# AGENTS\.md instructions for |<(?:command-|local-command-|system-reminder|task-notification|environment_context|permissions |user_instructions|skill>|ide_))/.test(text)) continue;
       }
       if (!text || tooLarge) continue;
@@ -194,7 +357,19 @@ async function readSnapshot({ file, id, agent }, env) {
         tooLarge = true;
         continue;
       }
-      turns.push({ role: turn.role, text });
+      const entry = { role: turn.role, text, editBatches: [] };
+      if (turn.role === 'assistant') {
+        if (pendingEdits.length) {
+          entry.editBatches.push(...pendingEdits);
+          pendingEdits = [];
+        }
+        if (Array.isArray(turn.edits) && turn.edits.length) {
+          entry.editBatches.push({ paths: turn.edits, cwd: turn.cwd || '' });
+        }
+      } else {
+        exchangeStart = turns.length + 1;
+      }
+      turns.push(entry);
     }
   } finally {
     lines.close();
@@ -206,7 +381,8 @@ async function readSnapshot({ file, id, agent }, env) {
   if (prefix.some(t => SECRET.test(t.text) || scrub(t.text, env) !== t.text)) {
     return fail('Possible credentials in this conversation. Nothing uploaded. Save a sanitized handoff instead.');
   }
-  return { ok: true, turns: prefix };
+  const enriched = await resolveTurnLocations(prefix, allowedRepos, env);
+  return { ok: true, turns: enriched };
 }
 
 /** Keep transcript content, server error bodies, local paths and credentials out of CLI output. */
@@ -237,7 +413,7 @@ export async function runSnapshot(command, argv, env = process.env) {
     try {
       const session = sessionFile(env);
       if (!session) return fail(unavailable);
-      const snapshot = await readSnapshot(session, env);
+      const snapshot = await readSnapshot(session, env, repos);
       if (!snapshot.ok) return snapshot;
       body = { session_id: session.id, agent: session.agent, turns: snapshot.turns, places: repos.map(repo => ({ repo })), completeness: 'full' };
     } catch {

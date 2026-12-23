@@ -17,7 +17,6 @@
 // contents, the branch, or the transcript. The branch is only used locally, inside the text shown to the AI.
 
 import { createHash } from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { implicitRepo } from '../opencode/relevance.mjs';
 import { fileURLToPath } from 'node:url';
@@ -46,7 +45,7 @@ import {
 } from './lib/format.mjs';
 import { checkSave, needsPlace, placeQuestion } from './lib/guard.mjs';
 import { detectHost, editedFiles, pickMode, readStdinJson } from './lib/input.mjs';
-import { detectRepo, folderOf, readRepoConfig, relativeToRepo } from './lib/repo.mjs';
+import { detectRepo, filesByRepo, folderOf, readRepoConfig } from './lib/repo.mjs';
 import { folderBox, foldersOf, listRepos, recordRepo, recordRepos, scanChildren, shortDir } from './lib/repos.mjs';
 import {
   isRepoSeen,
@@ -204,6 +203,7 @@ async function runStart({ env, input, host, started, budget }) {
     state.asked.clear();
     state.shown.clear();
     state.loaded.clear();
+    state.edited.clear();
   }
   if (resolved.repo) state.loaded.add(resolved.repo);
   for (const src of sources) {
@@ -291,6 +291,7 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact 
     state.asked.clear();
     state.shown.clear();
     state.loaded.clear();
+    state.edited.clear();
   }
   if (resolved.repo) state.loaded.add(resolved.repo);
   for (const src of sources) {
@@ -301,61 +302,9 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact 
   return finish(contextJson('SessionStart', text));
 }
 
-/** The nearest folder of `p` that exists (a file being created may sit in a folder that does not exist yet). */
-function nearestDir(p) {
-  let current = p;
-  for (let i = 0; i < 64; i += 1) {
-    try {
-      if (fs.statSync(current).isDirectory()) return current;
-    } catch {
-      /* keep climbing */
-    }
-    const parent = path.dirname(current);
-    if (parent === current) return '';
-    current = parent;
-  }
-  return '';
-}
-
 /** The key for "this folder of this repo was asked about": repo and folder, so src/ in two repos differ. Saves use "save". */
 function askKey(repo, folder) {
   return `${repo}|${folder}`;
-}
-
-/**
- * Group the edited files by the git repo each one is in. Most edits are all in the session's own repo; an
- * edit in another repo (a session started in repo A, or outside git) is found from the file's own folder.
- * Returns [{ top, detected, rels }].
- */
-async function filesByRepo(files, cwd) {
-  const home = await detectRepo(cwd, 500);
-  const groups = new Map();
-  for (const file of files.slice(0, 10)) {
-    let top = '';
-    let detected = '';
-    let rel = home.top ? relativeToRepo(home.top, file, cwd) : null;
-    const known = rel ? null : [...groups.values()].find((g) => relativeToRepo(g.top, file, cwd));
-    if (rel) {
-      top = home.top;
-      detected = home.repo;
-    } else if (known) {
-      // Another file of a repo found a moment ago: no need to ask git again.
-      top = known.top;
-      detected = known.detected;
-      rel = relativeToRepo(known.top, file, cwd);
-    } else {
-      const dir = nearestDir(path.dirname(path.resolve(cwd, file)));
-      const found = dir ? await detectRepo(dir, 400) : { top: '' };
-      if (!found.top) continue;
-      rel = relativeToRepo(found.top, file, cwd);
-      if (!rel) continue;
-      top = found.top;
-      detected = found.repo;
-    }
-    if (!groups.has(top)) groups.set(top, { top, detected, rels: [] });
-    groups.get(top).rels.push(rel);
-  }
-  return [...groups.values()];
 }
 
 /**
@@ -383,6 +332,8 @@ async function runFile({ env, input, host, started, budget }) {
     const deniedCached = Boolean(repoConfig && isTeamAccessDenied(env, repoConfig.team));
     let resolved = resolveRepoScope({ env, repoConfig, detectedRepo: group.detected, deniedTeam: deniedCached });
     const rels = [...new Set(group.rels)];
+    // Record verified edited repo-relative paths for advisory context only (never auto-evidence for saves).
+    rels.forEach((rel) => state.edited.add(askKey(resolved.repo, rel)));
     const loaded = state.loaded.has(resolved.repo);
     const fresh = rels.filter((rel) => !state.asked.has(askKey(resolved.repo, folderOf(rel)))).slice(0, 5);
     if (loaded && !fresh.length) continue;

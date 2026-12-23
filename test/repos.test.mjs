@@ -8,7 +8,8 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 
 import { checkSave, needsPlace, placeQuestion } from '../scripts/lib/guard.mjs';
-import { pickMode } from '../scripts/lib/input.mjs';
+import { editedFilesFromToolCall, pickMode } from '../scripts/lib/input.mjs';
+import { filesByRepo, isSensitiveRelPath, isValidRepoSlug, normalizeSafeRelPath } from '../scripts/lib/repo.mjs';
 import { loadState, saveState } from '../scripts/lib/state.mjs';
 import {
   firstParagraph,
@@ -257,9 +258,56 @@ describe('save guard (memory_add)', () => {
     assert.ok(one.includes('places=[{"repo": "acme/web"}]'), one);
     assert.ok(one.includes('places=[]'), one);
     assert.ok(one.includes('"kind": "client"'), one);
+    assert.ok(one.includes('subject='), one);
+    assert.ok(one.includes('"function_name"'), one);
     assert.match(one, /Go by what the memory says, not by the folder/);
+    assert.match(one, /current tab, or a recent edit alone/);
     const many = placeQuestion(['acme/web', 'acme/backend', 'me/my-site']);
     assert.match(many, /acme\/backend, me\/my-site/);
+  });
+
+  test('shared repo path helpers normalize safely and never run hook side effects on import', async () => {
+    const ws = workspace();
+    assert.equal(isValidRepoSlug('acme/backend'), true);
+    assert.equal(isValidRepoSlug('local-only'), false);
+    assert.equal(normalizeSafeRelPath('./core/auth/x.py'), 'core/auth/x.py');
+    assert.equal(normalizeSafeRelPath('core/auth/'), 'core/auth');
+    for (const bad of ['/etc/passwd', '../escape.py', 'a/../b.py', '.git/config', 'C:\\secret.txt', 'https://example.com/a', '']) {
+      assert.equal(normalizeSafeRelPath(bad), null, `expected null for ${bad}`);
+    }
+    assert.equal(isSensitiveRelPath('.env'), true);
+    assert.equal(isSensitiveRelPath('.env.production'), true);
+    assert.equal(isSensitiveRelPath('.env.example'), false);
+    assert.equal(isSensitiveRelPath('certs/server.pem'), true);
+    assert.equal(isSensitiveRelPath('.ssh/id_rsa'), true);
+    assert.equal(isSensitiveRelPath('core/auth/x.py'), false);
+
+    // Relative paths without a verified cwd are dropped rather than guessed from process.cwd().
+    assert.deepEqual(await filesByRepo(['core/auth/x.py'], ''), []);
+    const grouped = await filesByRepo(
+      [
+        path.join(ws.backend, 'core/auth/x.py'),
+        path.join(ws.backend, '.git/HEAD'),
+        '/tmp/outside-any-repo.txt',
+        path.join(ws.web, 'package.json'),
+      ],
+      ws.backend,
+    );
+    assert.deepEqual(
+      grouped.map((g) => ({ detected: g.detected, rels: g.rels })),
+      [
+        { detected: 'acme/backend', rels: ['core/auth/x.py'] },
+        { detected: 'acme/web', rels: ['package.json'] },
+      ],
+    );
+
+    // editedFilesFromToolCall strictly reads edit tool inputs only.
+    assert.deepEqual(editedFilesFromToolCall('Read', { file_path: '/a/b.py' }), []);
+    assert.deepEqual(editedFilesFromToolCall('Edit', { file_path: '/a/b.py' }), ['/a/b.py']);
+    assert.deepEqual(
+      editedFilesFromToolCall('MultiEdit', { file_path: '/a/b.py', edits: [{ file_path: '/a/c.py' }] }),
+      ['/a/b.py', '/a/c.py'],
+    );
   });
 
   describe('a save that leaves `places` out', () => {
@@ -495,6 +543,19 @@ describe('editing a file in another repo', () => {
       assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['products/billing/y.py'], limit: 6, scope: `me+${TEAM_A}` });
       const text2 = contextOf(second.stdout);
       assert.ok(text2.includes('[fb2]') && !text2.includes('[rb]'));
+      // Verified edited paths are recorded in advisory session state, never auto-attached to saves.
+      const st = loadState(env, start.session_id);
+      assert.ok(st.edited.has('acme/backend|core/auth/x.py'));
+      assert.ok(st.edited.has('acme/backend|products/billing/y.py'));
+      const saveRes = await runHook(
+        'save',
+        { ...start, hook_event_name: 'PreToolUse', tool_name: 'mcp__plugin_constella_constella__memory_add', tool_input: { kind: 'rule', text: 'Always check billing webhooks.' } },
+        env,
+      );
+      const saveOut = JSON.parse(saveRes.stdout).hookSpecificOutput;
+      assert.equal(saveOut.permissionDecision, 'deny');
+      assert.equal('updatedInput' in saveOut, false);
+      assert.doesNotMatch(saveOut.permissionDecisionReason, /products\/billing\/y\.py/);
     } finally {
       await api.close();
     }

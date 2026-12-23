@@ -72,12 +72,12 @@ export function needsPlace(args) {
 /** The question sent back to the AI. `repos`: the repos this session is in or has worked in, the current one first. */
 export function placeQuestion(repos) {
   const [here, ...others] = repos;
-  const also = others.length ? ` This session also worked in ${others.slice(0, 5).join(', ')}: give one item per repo it applies to.` : '';
+  const also = others.length ? ` This session also worked in ${others.slice(0, 5).join(', ')}: give one place object per repo it applies to.` : '';
   return (
-    'Not saved yet: this memory does not say where it applies, and a memory without that counts as true in every project. Save it again with places= set. ' +
-    `Only true in one repo: places=[{"repo": "${here}"}], with "path" added when it is about one folder or file.${also} ` +
-    'True everywhere, such as a personal preference: places=[]. ' +
+    'Not saved yet: this memory does not say where it applies, and a memory without that counts as true in every project. Save it again with a stable subject= (when grouping related facts) and places= set. ' +
+    `Only true in one repo: places=[{"repo": "${here}"}], adding "path" (paired with "repo") and optional "function_name" only when the memory specifically applies to that folder, file, or function.${also} ` +
+    'True everywhere, such as a global personal preference: places=[]. ' +
     'About something that is not a repo: name it, such as places=[{"kind": "client", "key": "<name>"}]. ' +
-    'Go by what the memory says, not by the folder this session is in. If you cannot tell, ask the user.'
+    'Go by what the memory says, not by the folder this session is in, the current tab, or a recent edit alone. If you cannot tell, ask the user.'
   );
 }
