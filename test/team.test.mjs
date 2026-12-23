@@ -60,6 +60,7 @@ describe('team repo config (.constella.json) & hooks', () => {
         context_repos: ['acme/web'],
         limit: 50,
         scope: 'me+team:t_acme',
+        session_id: 's1',
       });
       const text = contextOf(res.stdout);
       assert.ok(text.includes('repo: acme/web'));
@@ -90,7 +91,7 @@ describe('team repo config (.constella.json) & hooks', () => {
       });
       const r1 = await runHook('start', { hook_event_name: 'SessionStart', session_id: 's1', cwd: repo.dir, source: 'startup' }, env);
       assert.equal(r1.code, 0);
-      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', context_repos: ['bob/side-project'], limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', context_repos: ['bob/side-project'], limit: 50, scope: 'me', session_id: 's1' });
       const parsed1 = JSON.parse(r1.stdout);
       assert.ok(parsed1.systemMessage.includes('Constella memory initialized for bob/side-project (private)'));
       assert.ok(parsed1.hookSpecificOutput.additionalContext.includes('Constella memory initialized for bob/side-project (private)'));

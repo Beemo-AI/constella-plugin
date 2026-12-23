@@ -17,7 +17,7 @@ export const FAKE_KEY = 'csk_test_SECRETdoNotLeak123';
  * Start a fake API. `reply(req)` decides each answer: { status, body, raw, delayMs }.
  * Every request is recorded in `server.requests` as { method, url, headers, body }.
  */
-export async function fakeApi(reply = () => ({ status: 200, body: { result: { sources: [] } } })) {
+export async function fakeApi(reply = () => ({ status: 200, body: { result: { sources: [], handoff_candidates: [] } } })) {
   const requests = [];
   const sockets = new Set();
   const server = http.createServer((req, res) => {
@@ -134,7 +134,7 @@ export function contextOf(stdout) {
   return JSON.parse(stdout).hookSpecificOutput.additionalContext;
 }
 
-/** A recall answer with the given sources. */
-export function recallAnswer(sources) {
-  return { status: 200, body: { result: { sources } } };
+/** A recall answer with the given sources (matching the Phase 6 `mode="start"` contract). */
+export function recallAnswer(sources, handoff_candidates = []) {
+  return { status: 200, body: { result: { sources, handoff_candidates } } };
 }

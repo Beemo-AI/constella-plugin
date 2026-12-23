@@ -104,7 +104,7 @@ class BudgetLines {
   }
 }
 
-const CODING_GUIDANCE = '- ' + REPO_GUIDANCE + ' For coding work, check the task and branch before resuming. Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. Save personal handoffs with the starting state, changes, checks, next step and open questions.';
+const CODING_GUIDANCE = '- ' + REPO_GUIDANCE + ' For coding work, check the task and branch before resuming. Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. Save one personal per-session handoff with the starting state, changes, checks, next step and open questions; when explicitly resuming a prior handoff from another tool or session, treat it as read-only background and start a distinct handoff for this session without modifying or replacing the old one.';
 
 const BUILD_DOCS_GUIDANCE =
   '- Integrating Constella into an app, code, custom agents, or API is separate from tracking memories across coding agents here (you) and collaborating with teammates — refer to https://www.constella.app/dev/docs (index: https://www.constella.app/dev/docs/llms.txt).';
@@ -127,8 +127,9 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
   const guidance = [
     'Memory tools:',
     '- Call `constella_recall` whenever the user asks about past work, people, clients, roles, decisions, or preferences not shown below.',
-    '- Call `constella_fetch` with an item `id` to read the full text of any compact index entry below.',
-    '- Call `constella_save` to save durable rules, decisions, preferences, or a session handoff. Use `scope="me"` for personal notes and `scope="workspace"` ONLY for facts meant for the whole team.',
+    '- Call `constella_read` with an entry `id` to read a full structured memory entry, or with a user-selected personal handoff `id` to open it as read-only background.',
+    '- Call `constella_fetch` with an item `id` to read the full text of any compact index note below.',
+    '- Call `constella_save` to save durable rules, decisions, preferences, or a session handoff. Send a stable `subject`, the decision with its reason, and explicit `places` (`[]` for global preferences, canonical `{repo, path, function_name}` for code with `path`/`function_name` paired with `repo`, or `{kind, key}` for non-code). Use `scope="me"` for personal notes and `scope="workspace"` ONLY for facts meant for the whole team.',
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
     CODING_GUIDANCE,
@@ -142,7 +143,11 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
   const overhead = headerParts.join('\n').length + footer.join('\n').length + 120;
   const filler = new BudgetLines(Math.max(400, START_CAP - overhead));
 
-  if (!sources.length) {
+  const candidates = Array.isArray(result?.handoff_candidates)
+    ? result.handoff_candidates.filter((c) => c && typeof c === 'object' && (c.ref || c.id))
+    : [];
+
+  if (!sources.length && !candidates.length) {
     filler.add(['', '(No prior memories matched this session start.)']);
     return {
       text: [...headerParts, ...filler.lines, ...footer].join('\n'),
@@ -150,7 +155,9 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     };
   }
 
-  const handoffs = sources.filter((s) => s.tier === 'handoff' || s.kind === 'handoff');
+  // Only `tier === 'handoff'` (this session's own handoff) renders as Last Handoff;
+  // ordinary handoff items or pick-list candidates are never auto-loaded as Last Handoff.
+  const handoffs = sources.filter((s) => s.tier === 'handoff');
   const rules = sources.filter((s) => (s.tier === 'rule' || s.kind === 'rule') && !handoffs.includes(s));
   const indexItems = sources.filter((s) => s.tier === 'index' && !handoffs.includes(s) && !rules.includes(s));
   const notes = sources.filter((s) => !handoffs.includes(s) && !rules.includes(s) && !indexItems.includes(s));
@@ -202,6 +209,29 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     }
   }
 
+  if (candidates.length) {
+    let headingAdded = false;
+    for (const c of candidates.slice(0, 5)) {
+      const ref = oneLine(c.ref || c.id || '').slice(0, 128);
+      if (!ref) continue;
+      const title = clip(c.title || c.snippet || 'Session handoff', TITLE_CUT);
+      const repos = Array.isArray(c.repos) && c.repos.length
+        ? `repos ${c.repos.slice(0, 3).map((r) => oneLine(r)).join(', ')}`
+        : '';
+      const tool = oneLine(c.saved_by || c.tool || '').slice(0, 40);
+      const when = oneLine(c.updated_at || '').slice(0, 24);
+      const legacy = c.is_legacy ? 'legacy branch' : '';
+      const meta = [repos, tool, when, legacy].filter(Boolean).join(' · ');
+      const bullet = `- ${title}${meta ? ` (${meta})` : ''} [id:${ref}]`;
+      const block = headingAdded
+        ? [bullet]
+        : ['', '## Recent Personal Handoffs (not auto-loaded; ask before resuming, then call constella_read with id to open as read-only background)', bullet];
+      if (filler.add(block)) {
+        headingAdded = true;
+      }
+    }
+  }
+
   if (filler.dropped > 0) {
     filler.lines.push(`(${filler.dropped} more memories omitted; call constella_recall to search.)`);
   }
@@ -223,7 +253,7 @@ export function formatFallbackBlock({ workspaceId = '' } = {}) {
     `Constella memory tools are available.${wsLine}`,
     '- Call `constella_recall` at the start of work or whenever past context, rules, people, or decisions may help.',
     '- Call `constella_fetch` with an item `id` to read the full body of a recalled memory.',
-    '- Call `constella_save` to save durable rules, decisions, preferences, or handoffs (`scope="me"` for personal, `scope="workspace"` only when shared with the team).',
+    '- Call `constella_save` to save durable rules, decisions, preferences, or handoffs with a stable `subject` and explicit `places` (`[]` for global preferences, `{repo, path, function_name}` for code, `{kind, key}` for non-code; `scope="me"` for personal, `scope="workspace"` only when shared with the team).',
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
     CODING_GUIDANCE,

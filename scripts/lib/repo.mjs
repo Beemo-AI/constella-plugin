@@ -29,6 +29,82 @@ function git(cwd, args, timeoutMs) {
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const WINDOWS_DRIVE = /^[a-z]:[\\/]/i;
+const VALID_REPO_RE = /^[\w-][\w.-]*(?:\/[\w-][\w.-]*)+$/;
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+const MAX_REL_PATH_CHARS = 500;
+const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker']);
+const SENSITIVE_FILE_NAMES = new Set([
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+  '.npmrc',
+  '.pypirc',
+  '.netrc',
+  '.pgpass',
+  '.dockercfg',
+  '.htpasswd',
+  'htpasswd',
+  '.git-credentials',
+  '.envrc',
+  'credentials.json',
+  'service-account.json',
+  'service_account.json',
+  'secrets.json',
+  'secrets.yaml',
+  'secrets.yml',
+  'secrets.toml',
+  'master.key',
+  'new_keys',
+]);
+const SENSITIVE_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|tfvars)$/i;
+const SENSITIVE_SUFFIX_RE = /\.tfvars\.json$/i;
+const SENSITIVE_JSON_RE = /(?:^|[-_.])(?:service[-_]?account|firebase[-_]?admin)[-_.\w]*\.json$/i;
+const SAFE_ENV_TEMPLATE_RE = /^(?:\.env\.(?:example|sample|template|dist)|(?:example|sample|template|dist)\.env)$/i;
+
+/** True when `value` is a canonical `owner/name` (or multi-segment) repo slug accepted by the backend. */
+export function isValidRepoSlug(value) {
+  return typeof value === 'string' && VALID_REPO_RE.test(value);
+}
+
+/**
+ * Normalize one repo-relative file or folder path (forward slashes, no leading `./` or trailing `/`).
+ * Returns null on absolute paths, Windows drives/UNC, URL schemes, control chars, any `.git` segment, traversal, or >500 chars.
+ */
+export function normalizeSafeRelPath(raw) {
+  if (typeof raw !== 'string') return null;
+  let val = raw.trim();
+  if (!val || CONTROL_CHARS_RE.test(val)) return null;
+  if (SCHEME.test(val) || WINDOWS_DRIVE.test(val) || val.startsWith('/') || val.startsWith('\\')) return null;
+  val = val.replace(/\\/g, '/').replace(/\/+/g, '/');
+  while (val.startsWith('./')) val = val.slice(2);
+  val = val.replace(/\/+$/, '');
+  if (!val || val === '.') return null;
+  const segments = val.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..' || seg.toLowerCase() === '.git')) return null;
+  if (val.length > MAX_REL_PATH_CHARS) return null;
+  return val;
+}
+
+/** True when a repo-relative path names a credential, private key, or secret config file. */
+export function isSensitiveRelPath(relPath) {
+  const norm = normalizeSafeRelPath(relPath);
+  if (!norm) return true;
+  const segments = norm.split('/').map((s) => s.toLowerCase());
+  for (const seg of segments) {
+    if (SENSITIVE_DIR_SEGMENTS.has(seg)) return true;
+  }
+  const base = segments[segments.length - 1];
+  if (
+    (base === '.env' || base.startsWith('.env.') || base.endsWith('.env')) &&
+    !SAFE_ENV_TEMPLATE_RE.test(base)
+  ) {
+    return true;
+  }
+  if (SENSITIVE_FILE_NAMES.has(base)) return true;
+  if (SENSITIVE_EXT_RE.test(base) || SENSITIVE_SUFFIX_RE.test(base) || SENSITIVE_JSON_RE.test(base)) return true;
+  return false;
+}
 
 /**
  * Turn a git remote (or an `owner/name`, or a folder name) into a short lowercase repo name.
@@ -132,6 +208,96 @@ export function relativeToRepo(top, filePath, cwd) {
 export function folderOf(relPath) {
   const dir = path.posix.dirname(relPath);
   return dir || '.';
+}
+
+/** The nearest folder of `p` that exists (a file being created may sit in a folder that does not exist yet). */
+export function nearestDir(p) {
+  let current = p;
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      if (fs.statSync(current).isDirectory()) return current;
+    } catch {
+      /* keep climbing */
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return '';
+    current = parent;
+  }
+  return '';
+}
+
+/** True when a nested git repo or worktree (`.git` dir or file) sits between `top` and `relPosix`. */
+function hasNestedGitBoundary(top, relPosix) {
+  if (!top || !relPosix) return false;
+  const parts = relPosix.split('/');
+  let cursor = top;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    cursor = path.join(cursor, parts[i]);
+    try {
+      if (fs.existsSync(path.join(cursor, '.git'))) return true;
+    } catch {
+      /* ignore */
+    }
+  }
+  return false;
+}
+
+/** True when a path sits under an embedded worktree prefix (e.g. a deleted `.claude/worktrees/<name>/...`). */
+function isEmbeddedWorktreePath(relPosix) {
+  const low = String(relPosix || '').toLowerCase();
+  return low === '.claude/worktrees' || low.startsWith('.claude/worktrees/');
+}
+
+/**
+ * Group verified files by the git repo each one lives inside.
+ * Relative file paths are resolved only when `cwd` is provided; absolute paths outside git repos,
+ * traversal escaping a repo, nested-repo boundary crossings, deleted embedded worktrees, and `.git/` paths
+ * are never misattributed to an enclosing repo. Never manufactures paths from a working directory.
+ * Returns [{ top, detected, rels }].
+ */
+export async function filesByRepo(files, cwd, { limit = 10 } = {}) {
+  const baseCwd = typeof cwd === 'string' && cwd.trim() ? cwd : '';
+  const home = baseCwd ? await detectRepo(baseCwd, 500) : { top: '', repo: '', branch: '' };
+  const groups = new Map();
+  const list = Array.isArray(files) ? files.slice(0, Math.max(0, limit)) : [];
+  const relWithoutNested = (candidateTop, file) => {
+    if (!candidateTop) return null;
+    const rel = relativeToRepo(candidateTop, file, baseCwd);
+    if (!rel || hasNestedGitBoundary(candidateTop, rel) || isEmbeddedWorktreePath(rel)) return null;
+    return rel;
+  };
+  for (const file of list) {
+    if (typeof file !== 'string' || !file.trim()) continue;
+    // Never guess a repo for a relative path when no verified base directory was supplied.
+    if (!baseCwd && !path.isAbsolute(file)) continue;
+    let top = '';
+    let detected = '';
+    let rel = relWithoutNested(home.top, file);
+    const known = rel ? null : [...groups.values()].find((g) => relWithoutNested(g.top, file));
+    if (rel) {
+      top = home.top;
+      detected = home.repo;
+    } else if (known) {
+      top = known.top;
+      detected = known.detected;
+      rel = relWithoutNested(known.top, file);
+    } else {
+      const targetAbs = baseCwd ? path.resolve(baseCwd, file) : path.resolve(file);
+      const dir = nearestDir(path.dirname(targetAbs));
+      const found = dir ? await detectRepo(dir, 400) : { top: '' };
+      if (!found.top) continue;
+      rel = relWithoutNested(found.top, file);
+      if (!rel) continue;
+      top = found.top;
+      detected = found.repo;
+    }
+    const safeRel = normalizeSafeRelPath(rel);
+    if (!safeRel) continue;
+    if (!groups.has(top)) groups.set(top, { top, detected, rels: [] });
+    const entry = groups.get(top);
+    if (!entry.rels.includes(safeRel)) entry.rels.push(safeRel);
+  }
+  return [...groups.values()];
 }
 
 const TEAM_ID_RE = /^(?:team:)?([A-Za-z0-9._-]{2,80})$/;

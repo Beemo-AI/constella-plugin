@@ -86,7 +86,7 @@ describe('start (SessionStart)', () => {
       assert.ok(positions.every((p) => p >= 0), `all parts present: ${positions}`);
       assert.deepEqual([...positions].sort((a, b) => a - b), positions, 'in order');
       assert.ok(text.length <= 3500);
-      assert.ok(text.includes('id="handoff:acme-widget@feat-login"'), 'the ready-made handoff id');
+      assert.match(text, /id="handoff:claude-code:[0-9a-f]{24}"/, 'the per-session handoff id');
       assert.ok(!text.includes('Context was just compacted'));
 
       assert.equal(api.requests.length, 1);
@@ -96,7 +96,11 @@ describe('start (SessionStart)', () => {
       assert.equal(req.headers.authorization, `Bearer ${FAKE_KEY}`);
       assert.equal(req.headers['x-constella-client'], 'claude-code');
       assert.equal(req.headers['content-type'], 'application/json');
-      assert.deepEqual(req.body, { arguments: { mode: 'start', context_repos: ['acme/widget'], limit: 50, scope: 'me' } });
+      assert.equal(req.body.arguments.mode, 'start');
+      assert.deepEqual(req.body.arguments.context_repos, ['acme/widget']);
+      assert.equal(req.body.arguments.limit, 50);
+      assert.equal(req.body.arguments.scope, 'me');
+      assert.match(req.body.arguments.session_id, /^sess-/);
     } finally {
       await api.close();
     }
@@ -110,7 +114,7 @@ describe('start (SessionStart)', () => {
       const text = contextOf(res.stdout);
       assert.ok(text.includes('Constella memory is connected for this repo (repo: acme/widget, branch: feat/login)'));
       assert.ok(text.includes('memory_recall(repo="acme/widget", files=['));
-      assert.ok(text.includes('id="handoff:acme-widget@feat-login"'));
+      assert.match(text, /id="handoff:claude-code:[0-9a-f]{24}"/);
       assert.ok(text.includes('https://www.constella.app/dev/docs'));
       assert.equal(text.split('\n').length, 4);
       assert.equal(api.requests.length, 0);
@@ -173,8 +177,8 @@ describe('start (SessionStart)', () => {
     try {
       const withData = await runHook('start', ccInput('SessionStart', { source: 'compact' }), envFor(api.url));
       assertQuiet(withData);
-      assert.ok(contextOf(withData.stdout).includes('Context was just compacted. If a handoff for this work is not saved yet, save one now'));
-      assert.ok(contextOf(withData.stdout).includes('id="handoff:acme-widget@feat-login"'));
+      assert.ok(contextOf(withData.stdout).includes('Context was just compacted. If a handoff for this session is not saved yet, save one now'));
+      assert.match(contextOf(withData.stdout), /id="handoff:claude-code:[0-9a-f]{24}"/);
       const noKey = await runHook('start', ccInput('SessionStart', { source: 'compact' }), envFor(api.url, { key: null }));
       assert.ok(contextOf(noKey.stdout).includes('Context was just compacted.'));
     } finally {
@@ -190,9 +194,10 @@ describe('start (SessionStart)', () => {
     cleanup.push(home);
     const api = await fakeApi(() => recallAnswer([]));
     try {
-      const res = await runHook('start', { ...ccInput('SessionStart', { source: 'startup' }), cwd: loose }, envFor(api.url, { extra: { CONSTELLA_HOME: home } }));
+      const startEvt = { ...ccInput('SessionStart', { source: 'startup' }), cwd: loose };
+      const res = await runHook('start', startEvt, envFor(api.url, { extra: { CONSTELLA_HOME: home } }));
       assertQuiet(res);
-      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', limit: 50, scope: 'me', session_id: startEvt.session_id });
       const text = contextOf(res.stdout);
       assert.ok(text.startsWith('Constella memory (no git repo here: Scratch-Folder)'));
       assert.ok(!text.includes('scratch-folder'));
@@ -246,7 +251,9 @@ describe('file (PreToolUse)', () => {
       assert.ok(!text.includes('[r9]') && !text.includes('[n9]'));
       assert.ok(text.length <= 1500);
       assert.equal(api.requests.length, 1);
-      assert.deepEqual(api.requests[0].body, { arguments: { mode: 'start', repo: 'acme/widget', files: ['src/api/users.ts'], limit: 6, scope: 'me' } });
+      assert.deepEqual(api.requests[0].body, {
+        arguments: { mode: 'start', repo: 'acme/widget', files: ['src/api/users.ts'], limit: 6, scope: 'me', session_id: base.session_id },
+      });
 
       const sameFolder = await runHook('file', edit('src/api/other.ts'), env);
       assertQuiet(sameFolder);
@@ -375,5 +382,147 @@ describe('the key never leaks', () => {
     cleanup.push(data);
     await runHook('start', ccInput('SessionStart', { source: 'startup' }), envFor(await deadUrl(), { data }));
     assert.equal(fs.existsSync(path.join(data, 'debug.log')), false);
+  });
+});
+
+describe('Phase 6 session lifecycle (/clear, compact, --resume, subagents, placeholders)', () => {
+  const extractId = (text) => (text.match(/id="(handoff:[^"]+)"/) || [])[1] || '';
+
+  test('parallel sessions get distinct handoff IDs, compaction & --resume keep theirs, /clear & subagents isolate', async () => {
+    const api = await fakeApi(() => ({
+      status: 200,
+      body: {
+        result: {
+          sources: [{ id: 'r1', tier: 'rule', text: 'Run tests.' }],
+          handoff_candidates: [{ id: 'prev-1', ref: 'prev-1', title: 'Prior Codex work', repos: ['acme/widget'], tool: 'codex', updated_at_ms: NOW - 1000 }],
+        },
+      },
+    }));
+    const data = tempDir('constella-lifecycle-');
+    cleanup.push(data);
+    try {
+      const env = envFor(api.url, { data });
+      const s1 = ccInput('SessionStart', { source: 'startup' });
+      const s2 = ccInput('SessionStart', { source: 'startup' });
+
+      const r1 = await runHook('start', s1, env);
+      const r2 = await runHook('start', s2, env);
+      const id1 = extractId(contextOf(r1.stdout));
+      const id2 = extractId(contextOf(r2.stdout));
+      assert.match(id1, /^handoff:claude-code:[0-9a-f]{24}$/);
+      assert.match(id2, /^handoff:claude-code:[0-9a-f]{24}$/);
+      assert.notEqual(id1, id2, 'two parallel sessions on the same branch get distinct handoff IDs');
+      assert.ok(contextOf(r1.stdout).includes('Prior Codex work'), 'explicit candidate list surfaced');
+      assert.ok(contextOf(r1.stdout).includes('memory_read(entry_id="<ref>")'), 'candidate block names memory_read');
+
+      // Compaction and --resume keep the exact same session handoff ID.
+      const rCompact = await runHook('start', { ...s1, source: 'compact' }, env);
+      assert.equal(extractId(contextOf(rCompact.stdout)), id1);
+      const rResume = await runHook('start', { ...s1, source: 'resume' }, env);
+      assert.equal(extractId(contextOf(rResume.stdout)), id1);
+
+      // /clear mints a fresh session handoff ID so pre-clear progress is never overwritten.
+      const rClear = await runHook('start', { ...s1, source: 'clear' }, env);
+      const idClear = extractId(contextOf(rClear.stdout));
+      assert.notEqual(idClear, id1);
+      assert.notEqual(api.requests.at(-1).body.arguments.session_id, s1.session_id);
+
+      // Subagent / fork sharing parent session_id gets its own isolated handoff ID.
+      const rSub = await runHook('start', { ...s2, subagent_id: 'worker-7' }, env);
+      const idSub = extractId(contextOf(rSub.stdout));
+      assert.notEqual(idSub, id2);
+      assert.ok(api.requests.at(-1).body.arguments.session_id.includes('::sub:worker-7'));
+
+      // Placeholder session_id ("default") is never sent as "default" and never collides across calls.
+      const rDef1 = await runHook('start', { ...s2, session_id: 'default' }, env);
+      const rDef2 = await runHook('start', { ...s2, session_id: 'default' }, env);
+      assert.notEqual(extractId(contextOf(rDef1.stdout)), extractId(contextOf(rDef2.stdout)));
+      assert.notEqual(api.requests.at(-1).body.arguments.session_id, 'default');
+    } finally {
+      await api.close();
+    }
+  });
+
+  test('P1-4 & P2: old-server session_id retry, no-session file dedupe, subagent place guard, and handoff save guard', async () => {
+    // 1. Pre-Phase-6 server returns empty sources without `handoff_candidates` when session_id is sent.
+    const legacyApi = await fakeApi((req) => {
+      if (req.body.arguments.session_id) {
+        return { status: 200, body: { result: { sources: [] } } };
+      }
+      return { status: 200, body: { result: { sources: [{ id: 'r-old', tier: 'rule', text: 'Rule from pre-Phase-6 server.' }] } } };
+    });
+    const phase6EmptyApi = await fakeApi(() => ({
+      status: 200,
+      body: { result: { sources: [], handoff_candidates: [] } },
+    }));
+    const data = tempDir('constella-p6-fixes-');
+    const outsideDir = tempDir('constella-outside-');
+    cleanup.push(data, outsideDir);
+    try {
+      const legacyEnv = envFor(legacyApi.url, { data });
+      const startOut = await runHook('start', ccInput('SessionStart', { source: 'startup' }), legacyEnv);
+      assert.ok(contextOf(startOut.stdout).includes('Rule from pre-Phase-6 server.'));
+      assert.equal(legacyApi.requests.length, 2, 'retries once without session_id against old server');
+      assert.equal('session_id' in legacyApi.requests[1].body.arguments, false);
+
+      // Phase 6 server with empty memories + empty `handoff_candidates: []` does NOT waste a retry!
+      const p6Env = envFor(phase6EmptyApi.url, { data });
+      await runHook('start', ccInput('SessionStart', { source: 'startup' }), p6Env);
+      assert.equal(phase6EmptyApi.requests.length, 1, 'no extra retry against Phase 6 server');
+
+      // 2. With no session_id, four edits in one folder trigger ONE recall, not four.
+      const beforeReqs = phase6EmptyApi.requests.length;
+      for (const fname of ['src/a.js', 'src/b.js', 'src/c.js', 'src/d.js']) {
+        await runHook(
+          'file',
+          { hook_event_name: 'PreToolUse', cwd: repo.dir, tool_name: 'Edit', tool_input: { file_path: path.join(repo.dir, fname) } },
+          p6Env,
+        );
+      }
+      assert.equal(phase6EmptyApi.requests.length - beforeReqs, 1, '4 edits in same folder with no session_id trigger 1 recall');
+
+      // 3. Subagent saving outside a repo is still asked where the memory applies when its session loaded a repo.
+      const subStart = ccInput('SessionStart', { source: 'startup', subagent_id: 'sub-9' });
+      await runHook('start', subStart, p6Env);
+      const subSave = await runHook(
+        'save',
+        {
+          hook_event_name: 'PreToolUse',
+          session_id: subStart.session_id,
+          subagent_id: 'sub-9',
+          cwd: outsideDir,
+          tool_name: 'mcp__constella__memory_add',
+          tool_input: { text: 'Always check migrations.', kind: 'rule' },
+        },
+        p6Env,
+      );
+      const subDecision = JSON.parse(subSave.stdout);
+      assert.equal(subDecision.hookSpecificOutput.permissionDecision, 'deny');
+      assert.match(subDecision.hookSpecificOutput.permissionDecisionReason, /does not say where it applies/);
+
+      // 4. Handoff save guard denies placeholder session_id, legacy branch ID, and cross-session replaces.
+      for (const badInput of [
+        { kind: 'handoff', text: 'x', session_id: 'default', places: [{ repo: 'acme/widget' }] },
+        { kind: 'handoff', text: 'x', id: 'handoff:acme-widget@main', places: [{ repo: 'acme/widget' }] },
+        { kind: 'handoff', text: 'x', replaces: 'other-session-ho', places: [{ repo: 'acme/widget' }] },
+      ]) {
+        const res = await runHook(
+          'save',
+          {
+            hook_event_name: 'PreToolUse',
+            session_id: subStart.session_id,
+            cwd: repo.dir,
+            tool_name: 'mcp__constella__memory_add',
+            tool_input: badInput,
+          },
+          p6Env,
+        );
+        const parsed = JSON.parse(res.stdout);
+        assert.equal(parsed.hookSpecificOutput.permissionDecision, 'deny');
+      }
+    } finally {
+      await legacyApi.close();
+      await phase6EmptyApi.close();
+    }
   });
 });

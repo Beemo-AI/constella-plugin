@@ -5,18 +5,19 @@ description: Save a Constella handoff now, so the next session or another AI too
 
 # Save a handoff now
 
-1. Verify the actual task repositories against their Git remotes or remote targets. The starting directory may be unrelated. For each repo (`owner/name`, lowercase), find the current branch (`git rev-parse --abbrev-ref HEAD`).
+1. Verify the actual task repositories against their Git remotes or remote targets. The starting directory may be unrelated. For each affected repo (`owner/name`, lowercase), find the current branch (`git rev-parse --abbrev-ref HEAD`) to mention in the text.
 
-2. Build the id. The session-start block prints it ready-made; copy it if you have it. Otherwise: `handoff:` + repo (lowercase) + `@` + branch, with every character outside `A-Z a-z 0-9 . _ : @ -` turned into `-`, cut to 128 characters. Example: repo `Acme/Web-App`, branch `feat/login` gives `handoff:acme-web-app@feat-login`.
+2. Use this session's per-session handoff `id` and `session_id` printed in the session-start block (format `handoff:<tool>:<opaque-hash>`, or a fresh opaque task handle when the host has no reliable session ID). Never fall back to a shared branch name (`handoff:<repo>@<branch>`) or a shared placeholder such as `"default"` — parallel sessions on the same branch each keep their own handoff. If your host has no session ID, capture the `memory_id` / `id` returned by your first handoff save and pass it back on updates so you update one handoff instead of creating duplicates. Keep one summary per session even when your branch or affected repos change.
 
-3. If another tool saved a handoff for this same repo, branch and task, note its id.
+3. If the user asks to resume a prior handoff from another session or tool (from the user-selected personal handoff candidates), ask them to pick one, open it with `memory_read(entry_id="<ref>")` (or `constella read --id <ref>` in the CLI), and treat that prior handoff as read-only background only. Start a distinct handoff for this new session — NEVER alter, overwrite, or pass `replaces` against the prior session's or tool's handoff.
 
 4. Call `memory_add` (see the `memory` skill for the tool's full name):
 
 ```
 memory_add(
   kind="handoff",
-  id="handoff:acme-web-app@feat-login",
+  id="handoff:claude-code:<session-hash>",
+  session_id="<this-session-id>",
   places=[{"repo": "acme/web-app"}],
   to="me",
   text="Goal: what we are trying to get done
@@ -27,7 +28,7 @@ Branch and key files: the branch, and the files that matter most"
 )
 ```
 
-   Use exactly those five parts, in that order. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. When work spans repos, identify which changes belong to each and keep separate handoffs for unrelated projects. Keep unconfirmed suggestions in Open questions. Short, plain sentences. `places` keeps the real repo (`owner/name`). If step 3 found an id, also pass `replaces="<that id>"`. Keep the handoff personal unless the user explicitly asks to share it.
+   Use exactly those five parts, in that order. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. When work spans repos, list one place object per affected repo and identify which changes belong to each while keeping one handoff for this session. Keep unconfirmed suggestions in Open questions, record confirmed decisions separately (never mark a handoff as a decision), and keep the handoff personal (`to="me"`) unless the user explicitly asks to share it.
 
 5. Show the user what was saved: the id, and the five parts.
 

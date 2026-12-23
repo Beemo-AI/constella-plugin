@@ -44,9 +44,9 @@ function screen({ env, input, output }) {
   };
 }
 
-/** Who saved a recalled item, in a few words ('' when unknown). */
+/** Who saved a recalled item (or handoff candidate), in a few words ('' when unknown). */
 function savedBy(src) {
-  for (const value of [src.saved_by, src.created_by, src.source && src.source.app]) {
+  for (const value of [src.saved_by, src.tool, src.created_by, src.source && src.source.app]) {
     if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 40);
     if (value && typeof value === 'object' && typeof value.name === 'string') return value.name.trim().slice(0, 40);
   }
@@ -58,7 +58,7 @@ function whenOf(src) {
     const n = Number(value);
     if (Number.isFinite(n) && n > 0) return n;
   }
-  const parsed = Date.parse((src.source && src.source.at) || '');
+  const parsed = Date.parse(src.updated_at || (src.source && src.source.at) || '');
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
