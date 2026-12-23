@@ -3,9 +3,9 @@
 One memory for all your AI coding tools.
 
 - Decisions, rules and lessons you save in one tool (Claude Code, Codex, Cursor, others) come back in all the others.
-- When a session starts, the AI sees the last handoff, the rules and the decisions for the repo you are in.
+- When a session starts, the AI sees the rules, the decisions for the repo you are in, and this session's own handoff (or a pick list of recent personal handoffs on a new session, without auto-loading another session's work).
 - Before the AI edits a folder for the first time, it sees what was saved about that folder.
-- When you stop or switch tools, the AI saves a handoff (goal, done, next, open questions), so the next one picks up.
+- When you stop or switch tools, the AI saves a personal per-session handoff (goal, done, next, open questions), so you can explicitly resume it in another tool while keeping each session's summary separate.
 - It all lives in your Constella account, so you can see and change it in the Constella app.
 
 The repo is `Beemo-AI/constella-plugin` on GitHub. You can install from there, or from a clone on your machine with the local folder path.
@@ -190,7 +190,8 @@ Every repo has one memory box: personal, or the team named in its `.constella.js
 - **A session in a personal repo** sees no other repos at all.
 - **The first edit in another repo** brings that repo's rules and pinned notes, read with that repo's box, and says where its saves go.
 - **A clone of a team repo without `.constella.json`** stays personal, and the session says that the repo is linked in another folder.
-- **The save guard** (Claude Code): a team save pinned to a repo that is personal on this machine, or linked to a different team, is refused before it is sent, and the AI is told to save it to `me` or ask you. The only way to share a repo's memory with a team is to link the repo (`constella team link`). It allows what it cannot judge: personal saves, saves with no repo, and repos this machine has never seen.
+- **The save guard** (Claude Code and Codex): a team save pinned to a repo that is personal on this machine, or linked to a different team, is refused before it is sent, and the AI is told to save it to `me` or ask you. The only way to share a repo's memory with a team is to link the repo (`constella team link`). It allows what it cannot judge: personal saves, saves with no repo, and repos this machine has never seen.
+- **Where a memory applies** (Claude Code and Codex): a save made while working in a repo that does not say where it applies is sent back once. The AI is asked to name the repo, to say it is true everywhere (`places=[]`), or to name something else, such as a client. The repo is never filled in silently, and the same save sent again goes through.
 
 ## Cloud agents
 
@@ -208,7 +209,7 @@ node scripts/constella.mjs handoff --text "Goal: ... Done: ... Next: ... Open qu
 
 `--repo owner/name` overrides the repo found by git. `--client <name>` names the tool (default `agents`). `CONSTELLA_API_URL` points it at another server.
 
-Handoff ids look like `handoff:acme-web-app@feat-login`: `handoff:` + repo (lowercase) + `@` + branch, with every character outside letters, digits and `. _ : @ -` turned into `-`, cut to 128 characters. Every memory `id` follows the same character rule.
+Per-session handoff ids look like `handoff:agents:<24-hex>` when `--session-id` is given (or a fresh opaque `handoff:agents:task_<24-hex>` handle without one), so parallel sessions on the same branch never overwrite each other. Every memory `id` may use only letters, digits and `. _ : @ -` (at most 128 characters).
 
 ## Turn the hooks off
 
@@ -216,7 +217,7 @@ Handoff ids look like `handoff:acme-web-app@feat-login`: `handoff:` + repo (lowe
 - Claude Code, all hooks: add `"disableAllHooks": true` to your settings, or start one session with `claude --settings '{"disableAllHooks": true}'`. Claude Code cannot turn off one hook of a plugin by itself.
 - Codex: see [codex/README.md](codex/README.md#turn-the-hooks-off).
 
-The hooks never block the AI, with one exception: the save guard refuses a team save pinned to a personal repo (see above). On any problem (no key, no network, an error, too slow) the start hook prints a short reminder to call `memory_recall`, and the other hooks print nothing (the save guard then allows the save). The start hook gives up after 3 seconds, the edit hook after 1.5 seconds.
+The hooks never block the AI, with one exception: the save guard refuses a team save pinned to a personal repo, and sends a save back once when it does not say where it applies (see above). On any problem (no key, no network, an error, too slow) the start hook prints a short reminder to call `memory_recall`, and the other hooks print nothing (the save guard then allows the save). The start hook gives up after 3 seconds, the edit hook after 1.5 seconds.
 
 ## Troubleshooting
 

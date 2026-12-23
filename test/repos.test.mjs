@@ -7,8 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 
-import { checkSave } from '../scripts/lib/guard.mjs';
-import { pickMode } from '../scripts/lib/input.mjs';
+import { checkSave, needsPlace, placeQuestion } from '../scripts/lib/guard.mjs';
+import { editedFilesFromToolCall, pickMode } from '../scripts/lib/input.mjs';
+import { filesByRepo, isSensitiveRelPath, isValidRepoSlug, normalizeSafeRelPath } from '../scripts/lib/repo.mjs';
+import { loadState, saveState } from '../scripts/lib/state.mjs';
 import {
   firstParagraph,
   folderBox,
@@ -236,6 +238,174 @@ describe('save guard (memory_add)', () => {
     assert.equal(good.stdout, '');
   });
 
+  test('needsPlace: only a new memory with no `places` at all', () => {
+    assert.equal(needsPlace({ text: 'x' }), true);
+    assert.equal(needsPlace({ text: 'x', to: TEAM_A }), true);
+    assert.equal(needsPlace({ text: 'x', places: null }), true);
+    assert.equal(needsPlace({ text: 'x', places: 'acme/web' }), true);
+    // `[]` is an answer: true everywhere. Any place is an answer too, repo or not.
+    assert.equal(needsPlace({ text: 'x', places: [] }), false);
+    assert.equal(needsPlace({ text: 'x', places: [{ repo: 'acme/web' }] }), false);
+    assert.equal(needsPlace({ text: 'x', places: [{ kind: 'client', key: 'north' }] }), false);
+    // The server keeps the old memory's places for these two.
+    assert.equal(needsPlace({ text: 'x', replaces: 'old-id' }), false);
+    assert.equal(needsPlace({ text: 'x', same_as: 'old-id' }), false);
+    assert.equal(needsPlace(null), false);
+  });
+
+  test('placeQuestion: offers the repo, "everywhere" and a non-repo place, and picks none of them', () => {
+    const one = placeQuestion(['acme/web']);
+    assert.ok(one.includes('places=[{"repo": "acme/web"}]'), one);
+    assert.ok(one.includes('places=[]'), one);
+    assert.ok(one.includes('"kind": "client"'), one);
+    assert.ok(one.includes('subject='), one);
+    assert.ok(one.includes('"function_name"'), one);
+    assert.match(one, /Go by what the memory says, not by the folder/);
+    assert.match(one, /current tab, or a recent edit alone/);
+    const many = placeQuestion(['acme/web', 'acme/backend', 'me/my-site']);
+    assert.match(many, /acme\/backend, me\/my-site/);
+  });
+
+  test('shared repo path helpers normalize safely and never run hook side effects on import', async () => {
+    const ws = workspace();
+    assert.equal(isValidRepoSlug('acme/backend'), true);
+    assert.equal(isValidRepoSlug('local-only'), false);
+    assert.equal(normalizeSafeRelPath('./core/auth/x.py'), 'core/auth/x.py');
+    assert.equal(normalizeSafeRelPath('core/auth/'), 'core/auth');
+    for (const bad of ['/etc/passwd', '../escape.py', 'a/../b.py', '.git/config', '.GIT/config', 'sub/.git/config', 'C:\\secret.txt', 'https://example.com/a', '']) {
+      assert.equal(normalizeSafeRelPath(bad), null, `expected null for ${bad}`);
+    }
+    for (const secret of [
+      '.env', '.env.production', 'prod.env', '.envrc', '.git-credentials',
+      'certs/server.pem', '.ssh/id_rsa', '.docker/config.json',
+      'config/firebase-admin.json', 'keys/service_account.json', 'infra/terraform.tfvars',
+    ]) {
+      assert.equal(isSensitiveRelPath(secret), true, `expected sensitive for ${secret}`);
+    }
+    assert.equal(isSensitiveRelPath('.env.example'), false);
+    assert.equal(isSensitiveRelPath('core/auth/x.py'), false);
+
+    // Nested git repo inside outer repo gets its OWN repo slug, never credited to the enclosing repo.
+    const nested = gitRepo(path.join(ws.backend, 'vendor'), 'private-lib', {
+      remote: 'git@github.com:SecretCo/Private-Lib.git',
+      files: { 'src/lib.py': '' },
+    });
+    // Active embedded worktree (.claude/worktrees/feat) normalizes to its own worktree root (core/commit.py).
+    const wtDir = path.join(ws.backend, '.claude', 'worktrees', 'feat');
+    fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+    execFileSync('git', ['-C', ws.backend, 'worktree', 'add', '-q', '--detach', wtDir], { stdio: 'ignore', env: cleanEnv() });
+    fs.mkdirSync(path.join(wtDir, 'core'), { recursive: true });
+    fs.writeFileSync(path.join(wtDir, 'core', 'commit.py'), '');
+
+    // Relative paths without a verified cwd are dropped rather than guessed from process.cwd().
+    assert.deepEqual(await filesByRepo(['core/auth/x.py'], ''), []);
+    const grouped = await filesByRepo(
+      [
+        path.join(ws.backend, 'core/auth/x.py'),
+        path.join(ws.backend, '.git/HEAD'),
+        '/tmp/outside-any-repo.txt',
+        path.join(nested, 'src/lib.py'),
+        path.join(wtDir, 'core/commit.py'),
+        path.join(ws.backend, '.claude/worktrees/deleted-wt/core/gone.py'),
+        path.join(ws.web, 'package.json'),
+      ],
+      ws.backend,
+    );
+    assert.deepEqual(
+      grouped.map((g) => ({ detected: g.detected, rels: g.rels })),
+      [
+        { detected: 'acme/backend', rels: ['core/auth/x.py'] },
+        { detected: 'secretco/private-lib', rels: ['src/lib.py'] },
+        { detected: 'acme/backend', rels: ['core/commit.py'] },
+        { detected: 'acme/web', rels: ['package.json'] },
+      ],
+    );
+
+    // editedFilesFromToolCall strictly reads edit tool inputs only.
+    assert.deepEqual(editedFilesFromToolCall('Read', { file_path: '/a/b.py' }), []);
+    assert.deepEqual(editedFilesFromToolCall('Edit', { file_path: '/a/b.py' }), ['/a/b.py']);
+    assert.deepEqual(
+      editedFilesFromToolCall('MultiEdit', { file_path: '/a/b.py', edits: [{ file_path: '/a/c.py' }] }),
+      ['/a/b.py', '/a/c.py'],
+    );
+  });
+
+  describe('a save that leaves `places` out', () => {
+    const toolName = 'mcp__plugin_constella_constella__memory_add';
+    const save = (input, env) => runHook('save', { hook_event_name: 'PreToolUse', tool_name: toolName, ...input }, env);
+    const denied = (res) => {
+      assert.equal(res.code, 0);
+      assert.equal(res.stderr, '');
+      if (!res.stdout) return '';
+      const out = JSON.parse(res.stdout).hookSpecificOutput;
+      assert.equal(out.hookEventName, 'PreToolUse');
+      assert.equal(out.permissionDecision, 'deny');
+      // It asks. It never edits the save itself.
+      assert.equal('updatedInput' in out, false);
+      return out.permissionDecisionReason;
+    };
+
+    test('in a repo it is sent back once with the question, without calling the network', async () => {
+      const { ws } = guardEnv();
+      const api = await fakeApi(() => recallAnswer([]));
+      try {
+        const env = freshEnv(api.url);
+        const first = session(ws.backend, 'PreToolUse', { tool_input: { kind: 'rule', text: 'Run the migration before the deploy.' } });
+        assert.match(denied(await save(first, env)), /places=\[\{"repo": "acme\/backend"\}\]/);
+        // The same memory sent again unchanged goes through: a memory is never lost over a missing label.
+        assert.equal(denied(await save(first, env)), '');
+        // Another memory gets its own question.
+        const second = { ...first, tool_input: { kind: 'rule', text: 'Never edit the generated client.' } };
+        assert.notEqual(denied(await save(second, env)), '');
+        assert.equal(api.requests.length, 0);
+      } finally {
+        await api.close();
+      }
+    });
+
+    test('the answers it asks for are accepted', async () => {
+      const { ws, env } = guardEnv();
+      for (const places of [[{ repo: 'acme/backend', path: 'db/' }], [], [{ kind: 'client', key: 'north' }]]) {
+        assert.equal(denied(await save(session(ws.backend, 'PreToolUse', { tool_input: { text: 'x', places } }), env)), '');
+      }
+      assert.equal(denied(await save(session(ws.backend, 'PreToolUse', { tool_input: { text: 'x', replaces: 'old' } }), env)), '');
+    });
+
+    test('outside a repo it is allowed, unless this session already worked in one', async () => {
+      const { ws, env } = guardEnv();
+      const outside = session(ws.parent, 'PreToolUse', { tool_input: { text: 'Prefer short replies.' } });
+      assert.equal(denied(await save(outside, env)), '');
+      const state = loadState(env, outside.session_id);
+      state.loaded.add('acme/web');
+      saveState(state);
+      assert.match(denied(await save(outside, env)), /"acme\/web"/);
+    });
+
+    test('it names every repo this session worked in', async () => {
+      const { ws, env } = guardEnv();
+      const input = session(ws.backend, 'PreToolUse', { tool_input: { text: 'The API and the app share one login.' } });
+      const state = loadState(env, input.session_id);
+      state.loaded.add('acme/web');
+      saveState(state);
+      const reason = denied(await save(input, env));
+      assert.ok(reason.includes('acme/backend') && reason.includes('acme/web'), reason);
+    });
+
+    test('when it cannot remember that it asked, it lets the save through', async () => {
+      const { ws, env } = guardEnv();
+      const file = path.join(tempDir('constella-file-'), 'not-a-folder');
+      cleanup.push(path.dirname(file));
+      fs.writeFileSync(file, '');
+      assert.equal(denied(await save(session(ws.backend, 'PreToolUse', { tool_input: { text: 'x' } }), { ...env, CLAUDE_PLUGIN_DATA: file })), '');
+    });
+
+    test('the team check still answers first', async () => {
+      const { ws, env } = guardEnv();
+      const reason = denied(await save(session(ws.personal, 'PreToolUse', { tool_input: { to: TEAM_A, text: 'x', places: [{ repo: 'me/my-site' }] } }), env));
+      assert.match(reason, /personal repo/);
+    });
+  });
+
   test('the Claude Code hook config sends Constella memory_add calls to the guard', () => {
     const hooks = JSON.parse(fs.readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8')).hooks.PreToolUse;
     const entry = hooks.find((h) => h.hooks.some((x) => x.command.endsWith(' save')));
@@ -247,6 +417,15 @@ describe('save guard (memory_add)', () => {
     assert.ok(!re.test('mcp__plugin_constella_constella__memory_recall'));
     assert.ok(!re.test('Edit'));
   });
+
+  test('the by-hand Codex hooks send memory_add to the same guard', () => {
+    const plugin = JSON.parse(fs.readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8')).hooks.PreToolUse;
+    const byHand = JSON.parse(fs.readFileSync(new URL('../codex/hooks.json', import.meta.url), 'utf8')).hooks.PreToolUse;
+    const wanted = plugin.find((h) => h.hooks.some((x) => x.command.endsWith(' save')));
+    const entry = byHand.find((h) => h.hooks.some((x) => x.command.endsWith(' save --client codex')));
+    assert.ok(entry, 'a save hook exists');
+    assert.equal(entry.matcher, wanted.matcher);
+  });
 });
 
 describe('session start with other repos', () => {
@@ -255,10 +434,11 @@ describe('session start with other repos', () => {
     const api = await fakeApi(() => recallAnswer([{ id: 'r1', tier: 'rule', text: 'Plain words in replies.' }]));
     try {
       const env = freshEnv(api.url);
-      const res = await runHook('start', session(ws.parent, 'SessionStart', { source: 'startup' }), env);
+      const startEvt = session(ws.parent, 'SessionStart', { source: 'startup' });
+      const res = await runHook('start', startEvt, env);
       assert.equal(res.code, 0);
       assert.equal(res.stderr, '');
-      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', limit: 50, scope: 'me', session_id: startEvt.session_id });
       const text = contextOf(res.stdout);
       assert.ok(text.startsWith(`Constella memory (no git repo here: ${path.basename(ws.parent)})`));
       assert.ok(text.includes('[r1]'));
@@ -312,13 +492,14 @@ describe('session start with other repos', () => {
     try {
       const env = freshEnv(api.url);
       await runHook('start', session(ws.parent, 'SessionStart', { source: 'startup' }), env);
-      const res = await runHook('start', session(ws.personal, 'SessionStart', { source: 'startup' }), env);
+      const personalEvt = session(ws.personal, 'SessionStart', { source: 'startup' });
+      const res = await runHook('start', personalEvt, env);
       const text = contextOf(res.stdout);
       assert.ok(text.startsWith('Constella memory (repo: me/my-site'));
       assert.ok(!text.includes('acme/'), 'no work repo names in a personal session');
       assert.ok(!text.includes('client/'));
       assert.ok(!text.includes('team:'));
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['me/my-site'], limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['me/my-site'], limit: 50, scope: 'me', session_id: personalEvt.session_id });
     } finally {
       await api.close();
     }
@@ -331,10 +512,11 @@ describe('session start with other repos', () => {
     try {
       const env = freshEnv(api.url);
       await runHook('start', session(ws.backend, 'SessionStart', { source: 'startup' }), env);
-      const res = await runHook('start', session(clone, 'SessionStart', { source: 'startup' }), env);
+      const cloneEvt = session(clone, 'SessionStart', { source: 'startup' });
+      const res = await runHook('start', cloneEvt, env);
       const text = contextOf(res.stdout);
       assert.ok(text.includes(`acme/backend is linked to team Acme in another folder (${ws.backend})`), text);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['acme/backend'], limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['acme/backend'], limit: 50, scope: 'me', session_id: cloneEvt.session_id });
     } finally {
       await api.close();
     }
@@ -364,12 +546,12 @@ describe('editing a file in another repo', () => {
 
       // Same repo as the session: the usual file call.
       await runHook('file', edit(path.join(ws.personal, 'src', 'a.md')), env);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['src/a.md'], limit: 6, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['src/a.md'], limit: 6, scope: 'me', session_id: start.session_id });
 
       // First edit in the team backend, from a session that started in a personal repo.
       const first = await runHook('file', edit(path.join(ws.backend, 'core', 'auth', 'x.py')), env);
       assert.equal(first.code, 0);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['core/auth/x.py'], limit: 25, scope: `me+${TEAM_A}` });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['core/auth/x.py'], limit: 25, scope: `me+${TEAM_A}`, session_id: start.session_id });
       const text = contextOf(first.stdout);
       assert.ok(text.startsWith('Constella memory for acme/backend (team Acme)'), text);
       assert.ok(text.includes(`Saves about acme/backend go to to="${TEAM_A}"`));
@@ -381,9 +563,19 @@ describe('editing a file in another repo', () => {
       await runHook('file', edit(path.join(ws.backend, 'core', 'auth', 'y.py')), env);
       assert.equal(api.requests.length, calls);
       const second = await runHook('file', edit(path.join(ws.backend, 'products', 'billing', 'y.py')), env);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['products/billing/y.py'], limit: 6, scope: `me+${TEAM_A}` });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['products/billing/y.py'], limit: 6, scope: `me+${TEAM_A}`, session_id: start.session_id });
       const text2 = contextOf(second.stdout);
       assert.ok(text2.includes('[fb2]') && !text2.includes('[rb]'));
+      // File-edit recall remains strictly advisory; recent edits are never auto-attached to saves.
+      const saveRes = await runHook(
+        'save',
+        { ...start, hook_event_name: 'PreToolUse', tool_name: 'mcp__plugin_constella_constella__memory_add', tool_input: { kind: 'rule', text: 'Always check billing webhooks.' } },
+        env,
+      );
+      const saveOut = JSON.parse(saveRes.stdout).hookSpecificOutput;
+      assert.equal(saveOut.permissionDecision, 'deny');
+      assert.equal('updatedInput' in saveOut, false);
+      assert.doesNotMatch(saveOut.permissionDecisionReason, /products\/billing\/y\.py/);
     } finally {
       await api.close();
     }
@@ -397,7 +589,7 @@ describe('editing a file in another repo', () => {
       const start = session(ws.parent, 'SessionStart', { source: 'startup' });
       await runHook('start', start, env);
       const res = await runHook('file', { ...start, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(ws.personal, 'new', 'page.md'), content: '' } }, env);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['new/page.md'], limit: 25, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['new/page.md'], limit: 25, scope: 'me', session_id: start.session_id });
       const text = contextOf(res.stdout);
       assert.ok(text.includes('Constella memory for me/my-site (personal)'));
       assert.ok(text.includes('Saves about me/my-site go to to="me"'));

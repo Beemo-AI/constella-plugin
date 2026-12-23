@@ -32,11 +32,11 @@ import {
   readOverview,
   traceValue,
 } from './lib/code-map.mjs';
-import { handoffId } from './lib/format.mjs';
+import { sessionHandoffId } from './lib/format.mjs';
 import { detectRepo, joinAcceptBody, normalizeRepo, normalizeTeamBox, readRepoConfig, writeRepoConfig } from './lib/repo.mjs';
 import { canGuide, nodePathNote, runImport, runLogout, runSetup } from './lib/setup.mjs';
 import { runSignIn } from './lib/signin.mjs';
-import { clearTeamAccessDenied } from './lib/state.mjs';
+import { clearTeamAccessDenied, normalizeSessionId } from './lib/state.mjs';
 
 process.emitWarning = () => {};
 
@@ -52,12 +52,13 @@ const USAGE = `Constella memory from the command line.
   constella logout  (forget the key saved on this computer)
   constella where   (prints this folder's repo, branch, handoff id and .constella.json binding; needs no key)
   constella doctor  (checks the setup: node, repo, key, api; plain lines, not JSON; exit 1 if one fails)
-  constella recall  [--repo owner/name | --context-repos org/api,org/web] [--query "..."] [--files a.ts,b.ts] [--scope me|me+team:<id>|all] [--limit 8]
+  constella recall  [--repo owner/name | --context-repos org/api,org/web] [--query "..."] [--files a.ts,b.ts] [--session-id sid] [--scope me|me+team:<id>|all] [--limit 8]
+  constella read    --id <entry_id|handoff_ref> [--scope all|me|team:<id>]
   constella add     --text "..." [--kind rule|decision|lesson|fact|todo|question] [--id slug]
                     [--repo owner/name] [--path src/x.ts] [--replaces <id>] [--to me|team:<id>] [--title "..."]
   constella forget  --id <id> [--to me|team:<id>] [--because "..."]
   constella handoff --text "Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ..."
-                    [--repo owner/name] [--branch name] [--replaces <id>] [--to me]
+                    [--repo owner/name] [--branch name] [--session-id sid] [--id <id>] [--replaces <id>] [--to me]
   constella generate-memory  [--repo owner/name ...]  (personal snapshot from the current session only)
   constella share-memory     --id EPISODE_UUID --team TEAM_ID [--revoke]
   constella team    list
@@ -76,7 +77,7 @@ CONSTELLA_API_URL changes the server (default https://api.constella.app).
 const FLAGS = new Set([
   'repo', 'branch', 'query', 'files', 'limit', 'text', 'kind', 'id', 'path', 'replaces', 'to', 'title', 'because',
   'client', 'wait', 'email', 'only', 'no-open', 'join', 'scope', 'team', 'team-name', 'name', 'save-to',
-  'write-config', 'file', 'plain', 'context-repos',
+  'write-config', 'file', 'plain', 'context-repos', 'session-id',
 ]);
 const SWITCHES = new Set(['no-open', 'write-config', 'plain']); // flags that take no value
 
@@ -124,18 +125,25 @@ function list(value) {
     .filter(Boolean);
 }
 
-/** The repo to use (--repo, else .constella.json repo, else git repo), branch, handoff id, and team config. */
-async function repoInfo(flags) {
+/** The repo to use (--repo, else .constella.json repo, else git repo), branch, per-session handoff id, and team config. */
+async function repoInfo(flags, env = process.env) {
   const found = await detectRepo(process.cwd(), 2000);
   const config = readRepoConfig(found.top);
   const repo = flags.repo ? normalizeRepo(flags.repo) : (config && config.repo) || (found.top ? found.repo : '');
   const branch = flags.branch || found.branch || '';
-  const out = { repo, branch, handoff_id: repo ? handoffId(repo, branch) : '' };
+  const sessionId = normalizeSessionId(flags['session-id'] || env.CONSTELLA_SESSION_ID || '');
+  const host = flags.client || 'agents';
+  const out = {
+    repo,
+    branch,
+    handoff_id: sessionHandoffId({ host, sessionId }),
+    ...(sessionId ? { session_id: sessionId } : {}),
+  };
   if (config) {
     out.team = config.team;
     out.save_to = config.saveTo;
   }
-  return { ...out, _top: found.top, _config: config };
+  return { ...out, _top: found.top, _config: config, _sessionId: sessionId };
 }
 
 /**
@@ -145,7 +153,7 @@ async function repoInfo(flags) {
 async function buildCall(parsed, env = process.env) {
   const { command, flags } = parsed;
   if (command === 'recall') {
-    const info = await repoInfo(flags);
+    const info = await repoInfo(flags, env);
     const resolved = resolveRepoScope({ env, repoConfig: info._config, detectedRepo: info.repo });
     const args = {};
     if ('context-repos' in flags) {
@@ -161,13 +169,21 @@ async function buildCall(parsed, env = process.env) {
     if (flags.query) args.query = flags.query;
     if (flags.files) args.files = list(flags.files);
     if (flags.limit) args.limit = Math.max(1, Math.min(50, Number(flags.limit) || 8));
+    if (!flags.query && info._sessionId) args.session_id = info._sessionId;
     if (flags.scope) args.scope = flags.scope;
     else if (info._config && !args.scope) args.scope = resolved.recallScope;
     return { name: 'memory_recall', args };
   }
+  if (command === 'read') {
+    const id = String(flags.id || '').trim();
+    if (!id) return { error: '--id is required' };
+    const args = { entry_id: id };
+    if (flags.scope) args.scope = flags.scope;
+    return { name: 'memory_read', args };
+  }
   if (command === 'add' || command === 'handoff') {
     if (!flags.text || !flags.text.trim()) return { error: '--text is required' };
-    const info = await repoInfo(flags);
+    const info = await repoInfo(flags, env);
     const resolved = resolveRepoScope({ env, repoConfig: info._config, detectedRepo: info.repo });
     const defaultTo = command === 'handoff' ? saveTo(env) : (info._config ? resolved.saveTo : saveTo(env));
     const to = flags.to || defaultTo;
@@ -175,12 +191,14 @@ async function buildCall(parsed, env = process.env) {
     if (command === 'handoff') {
       if (!info.repo) return { error: 'no repo found here; pass --repo owner/name' };
       args.kind = 'handoff';
-      args.id = info.handoff_id;
+      args.id = flags.id || info.handoff_id;
+      if (info._sessionId) args.session_id = info._sessionId;
       args.places = [{ repo: info.repo }];
     } else {
       if (flags.kind) args.kind = flags.kind;
       if (flags.id) args.id = flags.id;
       if (flags.title) args.title = flags.title;
+      if (info._sessionId) args.session_id = info._sessionId;
       if (info.repo) args.places = [flags.path ? { repo: info.repo, path: flags.path } : { repo: info.repo }];
       else if (flags.path) return { error: '--path needs a repo; pass --repo owner/name' };
     }
@@ -449,7 +467,7 @@ async function main() {
     return 2;
   }
   if (parsed.command === 'where') {
-    const { _top, _config, ...publicInfo } = await repoInfo(parsed.flags);
+    const { _top, _config, _sessionId, ...publicInfo } = await repoInfo(parsed.flags);
     print(publicInfo);
     return 0;
   }

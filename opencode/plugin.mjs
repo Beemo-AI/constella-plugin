@@ -18,6 +18,7 @@
 
 import { implicitRepo } from './relevance.mjs';
 import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -203,8 +204,44 @@ function pushSystemText(event, text) {
   }
 }
 
-/** Extract sessionId from an OpenCode v2 hook or event payload. */
-function sessionIdFrom(obj, fallback = 'default') {
+/** Shared placeholder session IDs that must NEVER become a session handoff identity. */
+const INVALID_SESSION_IDS = new Set([
+  'default',
+  'unknown',
+  'none',
+  'null',
+  'undefined',
+  'global',
+  'shared',
+  'session',
+]);
+
+function isReliableSessionId(value) {
+  if (typeof value !== 'string') return false;
+  const clean = value.trim();
+  if (!clean || clean.length > 160) return false;
+  return !INVALID_SESSION_IDS.has(clean.toLowerCase());
+}
+
+function opencodeHandoffId(agentName, sessionId, reliable) {
+  const slug = String(agentName || 'opencode')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32) || 'opencode';
+  if (reliable && isReliableSessionId(sessionId)) {
+    const digest = createHash('sha256')
+      .update(`handoff\n${slug}\n${sessionId.trim()}`)
+      .digest('hex')
+      .slice(0, 24);
+    return `handoff:${slug}:${digest}`;
+  }
+  return `handoff:${slug}:task_${randomBytes(12).toString('hex')}`;
+}
+
+/** Extract a non-placeholder sessionId from an OpenCode v2 hook or event payload, isolating subagents/forks. */
+function sessionIdFrom(obj, instanceFallback) {
   const raw =
     obj?.sessionId ??
     obj?.sessionID ??
@@ -213,9 +250,28 @@ function sessionIdFrom(obj, fallback = 'default') {
     obj?.properties?.sessionID ??
     obj?.properties?.sessionId ??
     obj?.properties?.info?.id ??
-    fallback;
+    '';
   const cleaned = String(raw || '').trim();
-  return cleaned || fallback;
+  const subRaw = String(
+    obj?.subagentId ??
+    obj?.subagent_id ??
+    obj?.agentId ??
+    obj?.agent_id ??
+    obj?.forkId ??
+    obj?.fork_id ??
+    '',
+  ).trim();
+  const reliable = isReliableSessionId(cleaned);
+  if (!reliable) {
+    return { sid: instanceFallback, reliable: false };
+  }
+  if (isReliableSessionId(subRaw)) {
+    return { sid: `${cleaned}::sub:${subRaw}`.slice(0, 160), reliable: true };
+  }
+  if (obj?.is_sidechain || obj?.isSidechain) {
+    return { sid: `${cleaned}::sidechain:${instanceFallback}`.slice(0, 160), reliable: true };
+  }
+  return { sid: cleaned, reliable: true };
 }
 
 /**
@@ -255,11 +311,17 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     return { ...config, workspaceId: '', defaultRecallScope: 'me' };
   }
 
-  /** @type {Map<string, { text: string, shownIds: Set<string>, lastPrompt: string, pendingFileNotes: string[], seenFolders: Set<string> }>} */
+  /** @type {Map<string, { text: string, shownIds: Set<string>, lastPrompt: string, pendingFileNotes: string[], seenFolders: Set<string>, handoffId: string }>} */
   const sessionState = new Map();
+  // Unique per-instance opaque session handle so missing or `"default"` session IDs never collide across sessions.
+  const instanceSessionHandle = `oc_${randomBytes(12).toString('hex')}`;
 
-  function getSession(sessionId) {
-    const sid = String(sessionId || 'default').trim() || 'default';
+  function resolveSid(obj) {
+    return sessionIdFrom(obj, instanceSessionHandle);
+  }
+
+  function getSession(sessionId, reliable = true) {
+    const sid = String(sessionId || instanceSessionHandle).trim() || instanceSessionHandle;
     let st = sessionState.get(sid);
     if (!st) {
       st = {
@@ -268,14 +330,32 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
         lastPrompt: '',
         pendingFileNotes: [],
         seenFolders: new Set(),
+        handoffId: opencodeHandoffId(config.agent || 'opencode', sid, reliable),
       };
       sessionState.set(sid, st);
     }
     return st;
   }
 
-  async function ensureStartBlock(sessionId) {
-    const st = getSession(sessionId);
+  async function callStartRecall(args, timeoutMs) {
+    let res = await client.callTool('memory_recall', args, { timeoutMs });
+    if (
+      res.ok &&
+      res.result &&
+      Array.isArray(res.result.sources) &&
+      res.result.sources.length === 0 &&
+      !Array.isArray(res.result.handoff_candidates) &&
+      args &&
+      args.session_id
+    ) {
+      const { session_id: _dropped, ...legacyArgs } = args;
+      res = await client.callTool('memory_recall', legacyArgs, { timeoutMs });
+    }
+    return res;
+  }
+
+  async function ensureStartBlock(sessionId, reliable = true) {
+    const st = getSession(sessionId, reliable);
     if (st.text) return st;
 
     if (config.recallMode === 'tools' || !config.token) {
@@ -288,6 +368,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       scope: activeRecallScope(),
       // 50 seats, not the server default 8: rules and pinned notes no longer crowd out the compact index.
       limit: 50,
+      session_id: sessionId,
     };
     Object.assign(recallArgs, implicitRepo(detectedRepo));
     if (config.defaultPlaces.length) {
@@ -295,7 +376,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     }
 
     const startT0 = Date.now();
-    let res = await client.callTool('memory_recall', recallArgs, { timeoutMs: config.startTimeoutMs });
+    let res = await callStartRecall(recallArgs, config.startTimeoutMs);
     if (!res.ok && !config.workspaceId && repoConfig && res.status === 403 && res.code === 'not_a_team_member') {
       teamDenied = true;
       opencodeDebugLog(mergedOptions.env || process.env, {
@@ -307,7 +388,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
         team: repoConfig.team,
         ms: Date.now() - startT0,
       });
-      res = await client.callTool('memory_recall', { ...recallArgs, scope: 'me' }, { timeoutMs: config.startTimeoutMs });
+      res = await callStartRecall({ ...recallArgs, scope: 'me' }, config.startTimeoutMs);
     }
     if (!res.ok || !res.result || typeof res.result !== 'object') {
       opencodeDebugLog(mergedOptions.env || process.env, {
@@ -365,7 +446,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
             },
             places: {
               type: 'array',
-              description: 'Optional code places ({repo, path}) or non-code places ({kind, key} e.g. role, client, task, topic).',
+              description: 'Optional code places ({repo, path, function_name}) or non-code places ({kind, key} e.g. role, client, task, topic).',
               items: { type: 'object' },
             },
             kinds: {
@@ -404,8 +485,8 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
               }),
             };
           }
-          const sid = sessionIdFrom(toolCtx);
-          const st = getSession(sid);
+          const { sid, reliable } = resolveSid(toolCtx);
+          const st = getSession(sid, reliable);
           for (const src of res.result?.sources || []) {
             if (src && src.id) st.shownIds.add(String(src.id));
           }
@@ -439,6 +520,39 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       });
 
       tools.add({
+        name: 'constella_read',
+        description:
+          'Open a full structured Memory entry case file by entry_id, OR open a user-selected personal handoff candidate from Recent Personal Handoffs by its id/ref as read-only background.',
+        input: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Entry UUID or user-selected personal handoff ref/id.' },
+            scope: {
+              type: 'string',
+              enum: ['all', 'me', 'workspace'],
+              description: 'Optional box to check ("all" default, "me" for personal only, or "workspace").',
+            },
+          },
+          required: ['id'],
+          additionalProperties: false,
+        },
+        async execute(input) {
+          const args = { entry_id: String(input?.id || '').trim() };
+          if (input?.scope) args.scope = resolveRecallScope(input.scope, activeConfig());
+          const res = await client.callTool('memory_read', args);
+          if (!res.ok) {
+            return {
+              content: JSON.stringify({
+                ok: false,
+                error: res.message || res.code || res.error || `HTTP ${res.status}`,
+              }),
+            };
+          }
+          return { content: JSON.stringify({ ok: true, ...res.result }, null, 2) };
+        },
+      });
+
+      tools.add({
         name: 'constella_save',
         description:
           'Save a durable memory (rule, decision, preference, lesson, fact, or handoff). Defaults to private ("me"); pass scope="workspace" ONLY for knowledge meant to be shared with the whole workspace.',
@@ -446,6 +560,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           type: 'object',
           properties: {
             text: { type: 'string', description: 'The clear, self-contained memory to save.' },
+            subject: { type: 'string', description: 'Short stable subject that groups related memories (e.g. "Constella memory grouping").' },
             title: { type: 'string', description: 'Short descriptive title.' },
             kind: {
               type: 'string',
@@ -459,7 +574,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
             },
             places: {
               type: 'array',
-              description: 'Pass [] for general guidance. One code place per applicable repository ({repo, path, function_name}) or non-code places ({kind, key} such as role, client, task, topic).',
+              description: 'Pass [] for a global preference true everywhere. For code, pass one object per applicable repo ({repo, path, function_name} with path/function_name paired with repo). For non-code, pass {kind, key} (role, client, task, topic). Never assign a repo or file from cwd, open tab, or recent edit alone.',
               items: { type: 'object' },
             },
             tags: { type: 'array', items: { type: 'string' } },
@@ -471,26 +586,31 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           additionalProperties: false,
         },
         async execute(input, toolCtx) {
-          const sid = sessionIdFrom(toolCtx);
+          const { sid, reliable } = resolveSid(toolCtx);
+          const st = getSession(sid, reliable);
+          const kind = input?.kind ? String(input.kind).trim().toLowerCase() : '';
           const args = {
             text: String(input?.text || '').trim(),
             to: resolveSaveTarget(input?.scope || 'me', activeConfig()),
             agent: config.agent,
-            session_id: sid,
+            ...(reliable ? { session_id: sid } : {}),
           };
+          if (typeof input?.subject === 'string' && input.subject.trim()) args.subject = input.subject.trim();
           if (input?.title) args.title = String(input.title);
-          if (input?.kind) args.kind = String(input.kind);
+          if (kind) args.kind = kind;
           if (Array.isArray(input?.tags) && input.tags.length) args.tags = input.tags;
-          if (input?.id) args.id = String(input.id);
+          if (input?.id) {
+            args.id = String(input.id);
+          } else if (kind === 'handoff') {
+            args.id = st.handoffId;
+          }
           if (input?.replaces) args.replaces = String(input.replaces);
           if (input?.both_hold) args.both_hold = String(input.both_hold);
 
           if (Array.isArray(input?.places)) {
-            if (input.places.length) args.places = input.places;
+            args.places = input.places;
           } else if (config.defaultPlaces.length) {
             args.places = config.defaultPlaces;
-          } else if (detectedRepo) {
-            args.places = [{ repo: detectedRepo }];
           }
 
           const res = await client.callTool('memory_add', args);
@@ -562,7 +682,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           additionalProperties: false,
         },
         async execute(input, toolCtx) {
-          const sid = sessionIdFrom(toolCtx);
+          const { sid } = resolveSid(toolCtx);
           const res = await transcripts.flush(sid, {
             mode: 'full',
             sync: Boolean(input?.sync),
@@ -592,13 +712,13 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
   // -------------------------------------------------------------------------
   if (ctx?.session && typeof ctx.session.hook === 'function') {
     await ctx.session.hook('context', async (event) => {
-      const sid = sessionIdFrom(event);
+      const { sid, reliable } = resolveSid(event);
       if (Array.isArray(event?.messages)) {
         transcripts.recordSnapshot(sid, event.messages);
       }
 
       // Always push the cached, byte-identical session-start block (prompt-cache friendly).
-      const st = await ensureStartBlock(sid);
+      const st = await ensureStartBlock(sid, reliable);
       pushSystemText(event, st.text);
 
       // Flush any file-edit recall notes queued before an edit in a coding repo.
@@ -654,16 +774,16 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       const relative = root ? path.relative(root, path.resolve(cwd, rawPath)) : path.normalize(rawPath);
       if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
       const file = relative.split(path.sep).join('/');
-      const sid = sessionIdFrom(event);
-      const st = getSession(sid);
+      if (file === '.git' || file.startsWith('.git/')) return;
+      const { sid, reliable } = resolveSid(event);
+      const st = getSession(sid, reliable);
       const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '.';
       if (st.seenFolders.has(folder)) return;
       st.seenFolders.add(folder);
 
-      const res = await client.callTool(
-        'memory_recall',
-        { mode: 'start', repo: detectedRepo, files: [file], scope: activeRecallScope(), limit: 5 },
-        { timeoutMs: 1500 }
+      const res = await callStartRecall(
+        { mode: 'start', repo: detectedRepo, files: [file], scope: activeRecallScope(), limit: 5, session_id: sid },
+        1500,
       );
       if (res.ok && res.result) {
         const block = formatTurnRecallBlock(res.result, {
@@ -689,7 +809,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
   async function handleEvent(event) {
     const type = String(event?.type || '').trim();
     if (!type) return;
-    const sid = sessionIdFrom(event);
+    const { sid } = resolveSid(event);
 
     // If the event itself carries messages (or a single message), buffer them.
     if (Array.isArray(event?.messages)) {

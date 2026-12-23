@@ -74,9 +74,11 @@ export function pickMode(argv, input) {
 
 const PATCH_FILE = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm;
 const PATCH_MOVE = /^\*\*\* Move to: (.+)$/gm;
+const EDIT_TOOL_NAMES = new Set(['edit', 'write', 'multiedit', 'notebookedit', 'apply_patch']);
 
-/** File paths named in an apply_patch text ("*** Update File: src/a.ts", "*** Move to: src/b.ts"). At most 10. */
-export function patchPaths(patch) {
+/** File paths named in an apply_patch text ("*** Update File: src/a.ts", "*** Move to: src/b.ts"). */
+export function patchPaths(patch, { max = 10 } = {}) {
+  if (typeof patch !== 'string' || !patch) return [];
   const out = [];
   for (const re of [PATCH_FILE, PATCH_MOVE]) {
     re.lastIndex = 0;
@@ -86,7 +88,37 @@ export function patchPaths(patch) {
       if (p && !out.includes(p)) out.push(p);
     }
   }
-  return out.slice(0, 10);
+  return out.slice(0, Math.max(0, max));
+}
+
+/**
+ * Extract target file paths strictly from edit tool-call INPUT arguments (never tool outputs or read tools).
+ * Accepts Claude Code edit tools (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) and Codex `apply_patch`.
+ */
+export function editedFilesFromToolCall(toolName, toolInput, { max = 10 } = {}) {
+  const normName = String(toolName || '').trim().toLowerCase();
+  if (!EDIT_TOOL_NAMES.has(normName)) return [];
+  const cap = Math.max(0, max);
+  if (normName === 'apply_patch') {
+    if (typeof toolInput === 'string') return patchPaths(toolInput, { max: cap });
+    if (!toolInput || typeof toolInput !== 'object') return [];
+    const patch = [toolInput.command, toolInput.patch, toolInput.input].find((v) => typeof v === 'string') || '';
+    return patch ? patchPaths(patch, { max: cap }) : [];
+  }
+  if (!toolInput || typeof toolInput !== 'object') return [];
+  const out = [];
+  for (const key of ['file_path', 'notebook_path', 'path']) {
+    if (typeof toolInput[key] === 'string' && toolInput[key].trim() && !out.includes(toolInput[key].trim())) {
+      out.push(toolInput[key].trim());
+    }
+  }
+  if (normName === 'multiedit' && Array.isArray(toolInput.edits)) {
+    for (const item of toolInput.edits) {
+      const p = item && typeof item === 'object' && typeof item.file_path === 'string' ? item.file_path.trim() : '';
+      if (p && !out.includes(p)) out.push(p);
+    }
+  }
+  return out.slice(0, cap);
 }
 
 /**

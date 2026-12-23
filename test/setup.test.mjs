@@ -147,7 +147,7 @@ describe('the saved key', () => {
 
   test('the hook loads memory with the saved key, with no key in the environment', async () => {
     const box = sandbox();
-    const api = await fakeApi(() => ({ status: 200, body: { result: { text: 'Constella memory (repo: acme/web-app)', sources: [] } } }));
+    const api = await fakeApi(() => ({ status: 200, body: { result: { text: 'Constella memory (repo: acme/web-app)', sources: [], handoff_candidates: [] } } }));
     const repo = makeRepo({ remote: 'https://github.com/acme/web-app.git' });
     try {
       const env = box.env();

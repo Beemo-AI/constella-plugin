@@ -44,7 +44,7 @@ Call `memory_add` when one of these happens, not later:
 - a lesson that cost time, such as a bug's real cause or a trap
 - a lasting fact that the code does not show (an outside limit, who owns a service)
 - the user says "remember", "forget", "update", "make a note", "jot this down", "add this to my Library", etc. about something that is **not implementation-related** (not a code change or feature task — for example a preference, rule, decision, reminder, personal note, or memory change):
-  - **Remember / save:** log it in Constella with `memory_add` (omit `places` if it is not tied to this repo; use `to="me"` unless they ask to share with the team).
+  - **Remember / save:** log it in Constella with `memory_add` (`places=[]` if it is not tied to a repo; use `to="me"` unless they ask to share with the team).
   - **Update:** call `memory_recall` first if needed to find the existing id, then save the updated memory with `memory_add(..., replaces="<old id>")` (never forget to update).
   - **Forget / remove:** call `memory_recall` first if needed to find the existing id, then remove it with `memory_forget(id="<id>", to="me")` (or `to="team:<id>"` for a team memory).
 
@@ -58,17 +58,24 @@ Personal vs. team split (in a shared repo with `.constella.json`):
 
 If a save comes back refused because the repo is personal (or linked to another team) on this machine, save it again with the target the message names. Do not drop `places` to get around it. If the user really wants a personal repo's memory shared with a team, ask them, then link the repo (`team link`, section 10) and save again.
 
+If a save comes back asking where the memory applies, save it again with `places` set.
+
 How to write it:
 
-- One fact per memory. Record the documented reason when available. Keep an unconfirmed suggestion in the personal handoff under Open questions.
+- One fact per memory. Record the decision with its documented reason when available. Keep an unconfirmed suggestion in the personal handoff under Open questions.
+- `subject`: pass a short stable subject name so related facts share one entry (for example, `subject="Constella memory grouping"` can hold one rule for `core/new_brain/commit.py` and an extraction rule for `core/new_brain/extract.py`).
 - `kind`: one of `rule`, `decision`, `lesson`, `fact`, `todo`, `question`.
-- `places=[{"repo": "owner/name", "path": "src/api/"}]`. Leave out `path` when it is about the whole repo.
+- `places`: always say where it applies, using the narrowest locations supported by what the memory actually says — never assign a repo or file by current tab, working directory, or recent edit alone.
+  - True in one repo/folder/file/function: `[{"repo": "owner/name", "path": "core/new_brain/commit.py", "function_name": "commit_proposal"}]`. Always pair `path` and `function_name` with `repo`; omit `path` or `function_name` when the rule applies more broadly.
+  - Explicit cross-repo contract: pass a separate place object for each confirmed repo (`[{"repo": "acme/api", "path": "src/auth.py"}, {"repo": "acme/web", "path": "src/login.ts"}]`).
+  - True everywhere, such as a global personal preference: `[]`.
+  - About something that is not a repo: `[{"kind": "client", "key": "north"}]`.
 - `id`: a short stable slug, like `auth-token-refresh`. Saving the same `id` again updates it.
 - `to`: follow the personal vs. team split above. When unsure, `"me"`.
 
 Example:
 
-`memory_add(kind="decision", id="db-migrations-alembic", text="Table changes go through Alembic migrations, never startup code, because startup changes ran twice on two servers and broke a deploy.", places=[{"repo": "acme/api", "path": "db/"}], to="me")`
+`memory_add(kind="decision", id="db-migrations-alembic", subject="Backend database migrations", text="Table changes go through Alembic migrations, never startup code, because startup changes ran twice on two servers and broke a deploy.", places=[{"repo": "acme/api", "path": "db/"}], to="me")`
 
 ## 4. What not to save
 
@@ -95,12 +102,13 @@ Use `updated_at_ms` to order reports. Explain the conflict and check evidence fo
 
 ## 8. Handoff
 
-Save a handoff when the user pauses, switches tool or machine, finishes a chunk of work, or right after a "context was just compacted" notice:
+Save a personal per-session handoff when the user pauses, switches tool or machine, finishes a chunk of work, or right after a "context was just compacted" notice:
 
 ```
 memory_add(
   kind="handoff",
-  id="handoff:acme-web-app@feat-login",
+  id="handoff:claude-code:<session-hash>",
+  session_id="<this-session-id>",
   places=[{"repo": "acme/web-app"}],
   to="me",
   text="Goal: ...
@@ -111,9 +119,9 @@ Branch and key files: ..."
 )
 ```
 
-The id is `handoff:` + repo (lowercase) + `@` + branch, with every character outside `A-Z a-z 0-9 . _ : @ -` turned into `-`, cut to 128 characters. Example: repo `Acme/Web-App`, branch `feat/login` gives `handoff:acme-web-app@feat-login`. The session-start block prints the ready-made id; copy it. `places` keeps the real repo (`acme/web-app`).
+Copy the ready-made per-session `id` and `session_id` printed in the session-start block (format `handoff:<tool>:<opaque-hash>`, never a shared branch fallback or placeholder such as `"default"`). If your host has no session ID, capture the returned `memory_id` / `id` and pass it back on updates so this session keeps one handoff. Keep one summary per session even if the branch or affected repos change (`places` lists the affected repos). Never save a handoff as a decision.
 
-Use exactly those five parts. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. If another tool saved a handoff for the same task and branch, also pass `replaces="<its id>"`.
+Use exactly those five parts. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. When the user asks to resume a prior handoff from another tool or session, show the authorized personal candidates (`handoff_candidates`), ask them to pick one, open it with `memory_read(entry_id="<ref>")` as read-only background, and start a distinct handoff for this new session — never alter or pass `replaces` against the prior handoff.
 
 ## 9. "What did X do?" or "Where are we?"
 
