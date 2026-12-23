@@ -4,17 +4,19 @@
 //   file     PreToolUse on file edits: show what is pinned to that file's folders, once per folder per session;
 //            the first edit in a repo this session has not loaded yet also brings that repo's handoff and rules
 //   save     PreToolUse on Constella's memory_add: refuse a team save pinned to a repo that is personal (or another
-//            team's) on this machine (see lib/guard.mjs). Reads local files only, never the network
+//            team's) on this machine, and send a save back once when it does not say where the memory applies
+//            (see lib/guard.mjs). Reads local files only, never the network
 //   compact  PreCompact: tell the summary what to keep (Claude Code only; Codex ignores PreCompact text)
 // Each repo's memory box (personal or which team) is read fresh from its own .constella.json every time.
 // The list of repos on this machine (~/.constella/repos.json, lib/repos.mjs) stays on this machine.
-// It never breaks a session, and it blocks nothing except the one save the guard refuses. On any failure (no
+// It never breaks a session, and it blocks nothing except the saves the guard sends back. On any failure (no
 // key, no git, no network, an error answer, bad JSON, too slow) `start` prints a short fallback and the others
 // print nothing (the guard then allows the save). Exit code is always 0
 // and nothing is written to stderr. The key is sent only in the Authorization header to the Constella API.
 // What leaves the machine: the repo name and the repo-relative paths of files being edited. Never file
 // contents, the branch, or the transcript. The branch is only used locally, inside the text shown to the AI.
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { implicitRepo } from '../opencode/relevance.mjs';
@@ -42,7 +44,7 @@ import {
   siblingSection,
   startBlock,
 } from './lib/format.mjs';
-import { checkSave } from './lib/guard.mjs';
+import { checkSave, needsPlace, placeQuestion } from './lib/guard.mjs';
 import { detectHost, editedFiles, pickMode, readStdinJson } from './lib/input.mjs';
 import { detectRepo, folderOf, readRepoConfig, relativeToRepo } from './lib/repo.mjs';
 import { folderBox, foldersOf, listRepos, recordRepo, recordRepos, scanChildren, shortDir } from './lib/repos.mjs';
@@ -315,7 +317,7 @@ function nearestDir(p) {
   return '';
 }
 
-/** The key for "this folder of this repo was asked about": repo and folder, so src/ in two repos differ. */
+/** The key for "this folder of this repo was asked about": repo and folder, so src/ in two repos differ. Saves use "save". */
 function askKey(repo, folder) {
   return `${repo}|${folder}`;
 }
@@ -437,13 +439,34 @@ async function runFile({ env, input, host, started, budget }) {
 }
 
 /**
- * PreToolUse on Constella's memory_add: refuse a team save pinned to a repo that is personal, or another
- * team's, on this machine. Prints nothing (allow) in every other case, including any error.
+ * A save made in a repo, or in a session that worked in one, that does not say where it applies: ask. Once per
+ * memory and session, so the same save sent again goes through and nothing is lost over a missing label.
  */
-function runSave({ env, input, host, started }) {
+async function askPlace(env, input) {
+  const args = input.tool_input;
+  if (!needsPlace(args)) return { deny: false };
+  const state = loadState(env, input.session_id);
+  const info = await detectRepo(input.cwd || process.cwd(), 400);
+  const here = info.top ? resolveRepoScope({ env, repoConfig: readRepoConfig(info.top), detectedRepo: info.repo }).repo : '';
+  const repos = [...new Set([here, ...state.loaded].filter(Boolean))];
+  const memory = createHash('sha256').update(JSON.stringify([args.id, args.title, args.text])).digest('hex').slice(0, 16);
+  if (!repos.length || state.asked.has(askKey('save', memory))) return { deny: false };
+  state.asked.add(askKey('save', memory));
+  // If this cannot be remembered, the question would come back every time. Let the save through instead.
+  if (!saveState(state)) return { deny: false };
+  return { deny: true, repo: repos[0], reason: placeQuestion(repos) };
+}
+
+/**
+ * PreToolUse on Constella's memory_add: refuse a team save pinned to a repo that is personal, or another
+ * team's, on this machine, and ask where a memory applies when the save leaves that out. Prints nothing
+ * (allow) in every other case, including any error.
+ */
+async function runSave({ env, input, host, started }) {
   let verdict = { deny: false };
   try {
     verdict = checkSave(env, input && input.tool_input, { cli: `node "${CLI_PATH}"` });
+    if (!verdict.deny) verdict = await askPlace(env, input || {});
   } catch {
     verdict = { deny: false };
   }

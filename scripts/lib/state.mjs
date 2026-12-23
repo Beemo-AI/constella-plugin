@@ -1,6 +1,7 @@
 // Small files the hook keeps on this machine, in the plugin's data folder:
-//   sessions/<session_id>.json   folders already asked about, memory ids already shown, and repos already
-//                                loaded (their handoff and rules are in the AI's context), per session
+//   sessions/<session_id>.json   folders already asked about (and a hash of each save sent back for its place),
+//                                memory ids already shown, and repos already loaded (their handoff and rules
+//                                are in the AI's context), per session
 //   debug.log                    only when CONSTELLA_DEBUG=1 (see debug.mjs)
 // Nothing here ever holds the key, a file's contents or the session transcript.
 

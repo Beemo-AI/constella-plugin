@@ -1,7 +1,10 @@
 // The save guard: a check run right before the AI saves a memory (PreToolUse on Constella's memory_add).
-// It stops one mistake only: a TEAM save pinned to a repo that, on this machine, is personal (no
+// It stops one mistake: a TEAM save pinned to a repo that, on this machine, is personal (no
 // `.constella.json`) or linked to a different team. Teammates would read what the person kept private.
 // The box of each repo is read fresh from its own `.constella.json` (see repos.mjs), never guessed.
+// It also holds the question for a save that does not say where it applies (`places` left out). Such a memory is
+// stored as true everywhere, so one repo's rule would show up in every other project. The AI is asked, once per
+// memory. The repo is never filled in for it: the folder a session sits in does not prove what a memory is about.
 // It allows everything it cannot judge: personal saves, saves with no repo, repos this machine has never
 // seen, and team names it cannot map. It never calls the network.
 
@@ -57,4 +60,24 @@ export function checkSave(env, args, { cli = 'constella' } = {}) {
     }
   }
   return { deny: false };
+}
+
+/** True when a NEW memory leaves `places` out. `places: []` is an answer ("true everywhere"), and so is any place. */
+export function needsPlace(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args.places)) return false;
+  // The server keeps the old memory's places for these two, so there is nothing to ask.
+  return !args.replaces && !args.same_as;
+}
+
+/** The question sent back to the AI. `repos`: the repos this session is in or has worked in, the current one first. */
+export function placeQuestion(repos) {
+  const [here, ...others] = repos;
+  const also = others.length ? ` This session also worked in ${others.slice(0, 5).join(', ')}: give one item per repo it applies to.` : '';
+  return (
+    'Not saved yet: this memory does not say where it applies, and a memory without that counts as true in every project. Save it again with places= set. ' +
+    `Only true in one repo: places=[{"repo": "${here}"}], with "path" added when it is about one folder or file.${also} ` +
+    'True everywhere, such as a personal preference: places=[]. ' +
+    'About something that is not a repo: name it, such as places=[{"kind": "client", "key": "<name>"}]. ' +
+    'Go by what the memory says, not by the folder this session is in. If you cannot tell, ask the user.'
+  );
 }

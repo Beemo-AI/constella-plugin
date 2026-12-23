@@ -152,7 +152,7 @@ function scopeTag(src, showScope) {
   return `[team] `;
 }
 
-const CODING_GUIDANCE = REPO_GUIDANCE + ' Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. In Done, include the initial state, what changed and what you verified. Keep untested work explicit.';
+const CODING_GUIDANCE = REPO_GUIDANCE + ' Always pass places on a new save: places=[] means it is true everywhere. Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. In Done, include the initial state, what changed and what you verified. Keep untested work explicit.';
 
 const BUILD_DOCS_LINE =
   'Integrating Constella into an app, code, custom agents, or API is separate from tracking memories across coding agents here (you) and collaborating with teammates — refer to https://www.constella.app/dev/docs (index: https://www.constella.app/dev/docs/llms.txt).';

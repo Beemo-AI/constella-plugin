@@ -22,6 +22,16 @@
             "timeout": 3
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*[Cc]onstella.*__memory_add",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/ABSOLUTE/PATH/TO/constella-plugin/scripts/constella-hook.mjs\" save --client codex",
+            "timeout": 2
+          }
+        ]
       }
     ]
   }

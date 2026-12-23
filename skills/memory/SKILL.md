@@ -44,7 +44,7 @@ Call `memory_add` when one of these happens, not later:
 - a lesson that cost time, such as a bug's real cause or a trap
 - a lasting fact that the code does not show (an outside limit, who owns a service)
 - the user says "remember", "forget", "update", "make a note", "jot this down", "add this to my Library", etc. about something that is **not implementation-related** (not a code change or feature task — for example a preference, rule, decision, reminder, personal note, or memory change):
-  - **Remember / save:** log it in Constella with `memory_add` (omit `places` if it is not tied to this repo; use `to="me"` unless they ask to share with the team).
+  - **Remember / save:** log it in Constella with `memory_add` (`places=[]` if it is not tied to a repo; use `to="me"` unless they ask to share with the team).
   - **Update:** call `memory_recall` first if needed to find the existing id, then save the updated memory with `memory_add(..., replaces="<old id>")` (never forget to update).
   - **Forget / remove:** call `memory_recall` first if needed to find the existing id, then remove it with `memory_forget(id="<id>", to="me")` (or `to="team:<id>"` for a team memory).
 
@@ -58,11 +58,16 @@ Personal vs. team split (in a shared repo with `.constella.json`):
 
 If a save comes back refused because the repo is personal (or linked to another team) on this machine, save it again with the target the message names. Do not drop `places` to get around it. If the user really wants a personal repo's memory shared with a team, ask them, then link the repo (`team link`, section 10) and save again.
 
+If a save comes back asking where the memory applies, save it again with `places` set.
+
 How to write it:
 
 - One fact per memory. Record the documented reason when available. Keep an unconfirmed suggestion in the personal handoff under Open questions.
 - `kind`: one of `rule`, `decision`, `lesson`, `fact`, `todo`, `question`.
-- `places=[{"repo": "owner/name", "path": "src/api/"}]`. Leave out `path` when it is about the whole repo.
+- `places`: always say where it applies, going by what the memory says and not by the folder you are in.
+  - True in one repo: `[{"repo": "owner/name", "path": "src/api/"}]`. Leave out `path` when it is about the whole repo. Give one item per repo it applies to.
+  - True everywhere, such as a personal preference: `[]`.
+  - About something that is not a repo: `[{"kind": "client", "key": "north"}]`.
 - `id`: a short stable slug, like `auth-token-refresh`. Saving the same `id` again updates it.
 - `to`: follow the personal vs. team split above. When unsure, `"me"`.
 

@@ -99,6 +99,18 @@ describe('Codex', () => {
     }
   });
 
+  test('a save that does not say where it applies is sent back once', async () => {
+    const env = codexEnv('http://127.0.0.1:9');
+    const input = codexInput('PreToolUse', { turn_id: 't', tool_name: 'mcp__constella__memory_add', tool_input: { kind: 'rule', text: 'Use pnpm.' } });
+    const res = await runHook('save', input, env);
+    assert.equal(res.code, 0);
+    assert.equal(res.stderr, '');
+    const out = JSON.parse(res.stdout).hookSpecificOutput;
+    assert.equal(out.permissionDecision, 'deny');
+    assert.ok(out.permissionDecisionReason.includes('places=[{"repo": "acme/widget"}]'));
+    assert.equal((await runHook('save', input, env)).stdout, '');
+  });
+
   test('PreCompact prints nothing (Codex ignores PreCompact text)', async () => {
     const res = await runHook('compact', codexInput('PreCompact', { turn_id: 't' }), codexEnv('http://127.0.0.1:9'));
     assert.equal(res.code, 0);

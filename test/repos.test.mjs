@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 
-import { checkSave } from '../scripts/lib/guard.mjs';
+import { checkSave, needsPlace, placeQuestion } from '../scripts/lib/guard.mjs';
 import { pickMode } from '../scripts/lib/input.mjs';
+import { loadState, saveState } from '../scripts/lib/state.mjs';
 import {
   firstParagraph,
   folderBox,
@@ -236,6 +237,107 @@ describe('save guard (memory_add)', () => {
     assert.equal(good.stdout, '');
   });
 
+  test('needsPlace: only a new memory with no `places` at all', () => {
+    assert.equal(needsPlace({ text: 'x' }), true);
+    assert.equal(needsPlace({ text: 'x', to: TEAM_A }), true);
+    assert.equal(needsPlace({ text: 'x', places: null }), true);
+    assert.equal(needsPlace({ text: 'x', places: 'acme/web' }), true);
+    // `[]` is an answer: true everywhere. Any place is an answer too, repo or not.
+    assert.equal(needsPlace({ text: 'x', places: [] }), false);
+    assert.equal(needsPlace({ text: 'x', places: [{ repo: 'acme/web' }] }), false);
+    assert.equal(needsPlace({ text: 'x', places: [{ kind: 'client', key: 'north' }] }), false);
+    // The server keeps the old memory's places for these two.
+    assert.equal(needsPlace({ text: 'x', replaces: 'old-id' }), false);
+    assert.equal(needsPlace({ text: 'x', same_as: 'old-id' }), false);
+    assert.equal(needsPlace(null), false);
+  });
+
+  test('placeQuestion: offers the repo, "everywhere" and a non-repo place, and picks none of them', () => {
+    const one = placeQuestion(['acme/web']);
+    assert.ok(one.includes('places=[{"repo": "acme/web"}]'), one);
+    assert.ok(one.includes('places=[]'), one);
+    assert.ok(one.includes('"kind": "client"'), one);
+    assert.match(one, /Go by what the memory says, not by the folder/);
+    const many = placeQuestion(['acme/web', 'acme/backend', 'me/my-site']);
+    assert.match(many, /acme\/backend, me\/my-site/);
+  });
+
+  describe('a save that leaves `places` out', () => {
+    const toolName = 'mcp__plugin_constella_constella__memory_add';
+    const save = (input, env) => runHook('save', { hook_event_name: 'PreToolUse', tool_name: toolName, ...input }, env);
+    const denied = (res) => {
+      assert.equal(res.code, 0);
+      assert.equal(res.stderr, '');
+      if (!res.stdout) return '';
+      const out = JSON.parse(res.stdout).hookSpecificOutput;
+      assert.equal(out.hookEventName, 'PreToolUse');
+      assert.equal(out.permissionDecision, 'deny');
+      // It asks. It never edits the save itself.
+      assert.equal('updatedInput' in out, false);
+      return out.permissionDecisionReason;
+    };
+
+    test('in a repo it is sent back once with the question, without calling the network', async () => {
+      const { ws } = guardEnv();
+      const api = await fakeApi(() => recallAnswer([]));
+      try {
+        const env = freshEnv(api.url);
+        const first = session(ws.backend, 'PreToolUse', { tool_input: { kind: 'rule', text: 'Run the migration before the deploy.' } });
+        assert.match(denied(await save(first, env)), /places=\[\{"repo": "acme\/backend"\}\]/);
+        // The same memory sent again unchanged goes through: a memory is never lost over a missing label.
+        assert.equal(denied(await save(first, env)), '');
+        // Another memory gets its own question.
+        const second = { ...first, tool_input: { kind: 'rule', text: 'Never edit the generated client.' } };
+        assert.notEqual(denied(await save(second, env)), '');
+        assert.equal(api.requests.length, 0);
+      } finally {
+        await api.close();
+      }
+    });
+
+    test('the answers it asks for are accepted', async () => {
+      const { ws, env } = guardEnv();
+      for (const places of [[{ repo: 'acme/backend', path: 'db/' }], [], [{ kind: 'client', key: 'north' }]]) {
+        assert.equal(denied(await save(session(ws.backend, 'PreToolUse', { tool_input: { text: 'x', places } }), env)), '');
+      }
+      assert.equal(denied(await save(session(ws.backend, 'PreToolUse', { tool_input: { text: 'x', replaces: 'old' } }), env)), '');
+    });
+
+    test('outside a repo it is allowed, unless this session already worked in one', async () => {
+      const { ws, env } = guardEnv();
+      const outside = session(ws.parent, 'PreToolUse', { tool_input: { text: 'Prefer short replies.' } });
+      assert.equal(denied(await save(outside, env)), '');
+      const state = loadState(env, outside.session_id);
+      state.loaded.add('acme/web');
+      saveState(state);
+      assert.match(denied(await save(outside, env)), /"acme\/web"/);
+    });
+
+    test('it names every repo this session worked in', async () => {
+      const { ws, env } = guardEnv();
+      const input = session(ws.backend, 'PreToolUse', { tool_input: { text: 'The API and the app share one login.' } });
+      const state = loadState(env, input.session_id);
+      state.loaded.add('acme/web');
+      saveState(state);
+      const reason = denied(await save(input, env));
+      assert.ok(reason.includes('acme/backend') && reason.includes('acme/web'), reason);
+    });
+
+    test('when it cannot remember that it asked, it lets the save through', async () => {
+      const { ws, env } = guardEnv();
+      const file = path.join(tempDir('constella-file-'), 'not-a-folder');
+      cleanup.push(path.dirname(file));
+      fs.writeFileSync(file, '');
+      assert.equal(denied(await save(session(ws.backend, 'PreToolUse', { tool_input: { text: 'x' } }), { ...env, CLAUDE_PLUGIN_DATA: file })), '');
+    });
+
+    test('the team check still answers first', async () => {
+      const { ws, env } = guardEnv();
+      const reason = denied(await save(session(ws.personal, 'PreToolUse', { tool_input: { to: TEAM_A, text: 'x', places: [{ repo: 'me/my-site' }] } }), env));
+      assert.match(reason, /personal repo/);
+    });
+  });
+
   test('the Claude Code hook config sends Constella memory_add calls to the guard', () => {
     const hooks = JSON.parse(fs.readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8')).hooks.PreToolUse;
     const entry = hooks.find((h) => h.hooks.some((x) => x.command.endsWith(' save')));
@@ -246,6 +348,15 @@ describe('save guard (memory_add)', () => {
     }
     assert.ok(!re.test('mcp__plugin_constella_constella__memory_recall'));
     assert.ok(!re.test('Edit'));
+  });
+
+  test('the by-hand Codex hooks send memory_add to the same guard', () => {
+    const plugin = JSON.parse(fs.readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8')).hooks.PreToolUse;
+    const byHand = JSON.parse(fs.readFileSync(new URL('../codex/hooks.json', import.meta.url), 'utf8')).hooks.PreToolUse;
+    const wanted = plugin.find((h) => h.hooks.some((x) => x.command.endsWith(' save')));
+    const entry = byHand.find((h) => h.hooks.some((x) => x.command.endsWith(' save --client codex')));
+    assert.ok(entry, 'a save hook exists');
+    assert.equal(entry.matcher, wanted.matcher);
   });
 });
 
