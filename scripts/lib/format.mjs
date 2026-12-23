@@ -1,4 +1,5 @@
 import { repoBadge, REPO_GUIDANCE } from '../../opencode/relevance.mjs';
+import { deriveSessionHandoffId, normalizeSessionId } from './state.mjs';
 
 // The text the hooks put in front of the AI. Short, plain, and always under a hard character cap.
 
@@ -125,22 +126,55 @@ const ID_BAD_CHARS = /[^A-Za-z0-9._:@-]/g;
 const ID_MAX = 128;
 
 /**
- * The handoff memory id for a repo and branch. The server only takes ids made of letters, digits and
- * . _ : @ - (at most 128 characters), so every other character becomes "-" and the repo part is lowercased:
- *   ("Acme/Web-App", "feat/login") -> "handoff:acme-web-app@feat-login"
- * A missing branch becomes "none"; a detached HEAD becomes "detached".
+ * Deterministic opaque per-session handoff ID (`handoff:<host>:<24-hex>` or fresh `task_` handle).
+ * Never falls back to a shared branch name or placeholder like `"default"`.
  */
-export function handoffId(repo, branch) {
-  const r = (String(repo || '').trim().toLowerCase() || 'repo').replace(ID_BAD_CHARS, '-');
-  const raw = String(branch || '').trim();
-  const b = (raw === 'HEAD' ? 'detached' : raw || 'none').replace(ID_BAD_CHARS, '-');
-  return `handoff:${r}@${b}`.slice(0, ID_MAX);
+export function sessionHandoffId({ host = 'agents', sessionId = '', handle = '' } = {}) {
+  return deriveSessionHandoffId({ host, sessionId, handle });
+}
+
+function resolveHandoffTarget({ handoffId: customId = '', host = 'agents', sessionId = '' } = {}) {
+  const cleanSession = normalizeSessionId(sessionId);
+  const cleanCustom = String(customId || '').trim().replace(ID_BAD_CHARS, '-').slice(0, ID_MAX);
+  const id = cleanCustom || sessionHandoffId({ host, sessionId: cleanSession });
+  return { id, sessionId: cleanSession };
+}
+
+function handoffArgsText({ id, sessionId, repo }) {
+  const parts = ['kind="handoff"', `id="${safeName(id, 'handoff:agents:task')}"`];
+  if (sessionId) parts.push(`session_id="${safeName(sessionId, '')}"`);
+  if (repo) parts.push(`places=[{"repo": "${safeName(repo, 'owner/name')}"}]`);
+  return parts.join(', ');
+}
+
+/** Format recent authorized personal handoff candidates as an explicit (non-auto-loaded) pick list. */
+function addHandoffCandidates(fill, candidates, now) {
+  const list = Array.isArray(candidates) ? candidates.filter((c) => c && typeof c === 'object') : [];
+  if (!list.length) return;
+  let first = true;
+  const heading =
+    'Recent personal handoffs (not auto-loaded; ask the user before resuming one, then call memory_read(entry_id="<ref>") to open it as read-only background and save your own session handoff rather than modifying the old one):';
+  for (const cand of list.slice(0, 5)) {
+    const ref = oneLine(cand.ref || cand.id || '').slice(0, 128);
+    if (!ref) continue;
+    const title = clip(cand.title || cand.snippet || 'Session handoff', TITLE_CUT);
+    const repos = Array.isArray(cand.repos) && cand.repos.length
+      ? `repos ${cand.repos.slice(0, 3).map((r) => oneLine(r)).join(', ')}`
+      : '';
+    const tool = oneLine(cand.saved_by || cand.tool || '').slice(0, 40);
+    const age = ageText(Number(cand.updated_at_ms || 0) || Date.parse(cand.updated_at || ''), now);
+    const legacy = cand.is_legacy ? 'legacy branch' : '';
+    const meta = [repos, tool, age, legacy].filter(Boolean).join(', ');
+    const line = `- ${title}${meta ? ` (${meta})` : ''}   [${ref}]`;
+    if (fill.add(first ? [heading, line] : [line])) first = false;
+  }
 }
 
 /** The line added after a compaction: save a handoff now if there is none yet. */
-export function compactLine(repo, branch) {
-  const r = safeName(repo, 'owner/name');
-  return `Context was just compacted. If a handoff for this work is not saved yet, save one now: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ...").`;
+export function compactLine(repo, branch, { handoffId: customId = '', host = 'agents', sessionId = '' } = {}) {
+  const target = resolveHandoffTarget({ handoffId: customId, host, sessionId });
+  const args = handoffArgsText({ ...target, repo: repo || 'owner/name' });
+  return `Context was just compacted. If a handoff for this session is not saved yet, save one now: memory_add(${args}, text="Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ...").`;
 }
 
 function scopeTag(src, showScope) {
@@ -157,29 +191,36 @@ const CODING_GUIDANCE = REPO_GUIDANCE + ' Always pass places on a new save: plac
 const BUILD_DOCS_LINE =
   'Integrating Constella into an app, code, custom agents, or API is separate from tracking memories across coding agents here (you) and collaborating with teammates — refer to https://www.constella.app/dev/docs (index: https://www.constella.app/dev/docs/llms.txt).';
 
-function howToUse(repo, branch, saveTo, { recallScope = '', teamBox = '' } = {}) {
+function howToUse(
+  repo,
+  branch,
+  saveTo,
+  { recallScope = '', teamBox = '', handoffId: customId = '', host = 'agents', sessionId = '' } = {},
+) {
   const r = safeName(repo, 'owner/name');
   const to = safeName(saveTo, 'me');
+  const target = resolveHandoffTarget({ handoffId: customId, host, sessionId });
+  const hoArgs = handoffArgsText({ ...target, repo: r });
   const userMemRule = 'When the user says "remember", "forget", "update", etc. about something not implementation-related, log/update/forget it in Constella (memory_add, replaces=<id>, or memory_forget). For Constella teams/invites, use the constella:team skill.';
   if (teamBox) {
     const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
     return [
       `How to use: recall more with memory_recall(context_repos=["${r}"], scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., subject="...", places=[{"repo": "${r}", "path": "...", "function_name": "..."}], to="${to}") (omit path/function_name when broader; places=[] for global preferences). Keep personal preferences and notes to self in to="me". ${userMemRule}`,
-      `Before stopping or switching tools, save a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me") (pass to="${to}" only if asked to share with the team).`,
+      `Before stopping or switching tools, save this session's personal handoff: memory_add(${hoArgs}, text="Goal / Done / Next / Open questions / Branch and key files", to="me") (keep one summary per session even if repos or branches change; when explicitly resuming a prior handoff from another tool, treat it as read-only background and save your own session handoff instead of replacing it; pass to="${to}" only if asked to share with the team).`,
       CODING_GUIDANCE,
       BUILD_DOCS_LINE,
     ].join('\n');
   }
   return [
     `How to use: recall more with memory_recall(context_repos=["${r}"], query="..."). Save decisions with memory_add(kind="decision", subject="...", text="...", places=[{"repo": "${r}", "path": "...", "function_name": "..."}], to="${to}") (omit path/function_name when broader; places=[] for global preferences). ${userMemRule}`,
-    `Before stopping or switching tools, save a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="${to}"). If another tool saved the same task on this branch, also pass replaces=<its id>.`,
+    `Before stopping or switching tools, save this session's personal handoff: memory_add(${hoArgs}, text="Goal / Done / Next / Open questions / Branch and key files", to="${to}"). Keep one summary per session even if repos or branches change; when explicitly resuming a prior handoff from another tool, treat it as read-only background and start a distinct handoff for this session without modifying or replacing the old one.`,
     CODING_GUIDANCE,
     BUILD_DOCS_LINE,
   ].join('\n');
 }
 
 /**
- * The session-start block: last handoff, then rules, then decisions and notes for the repo.
+ * The session-start block: this session's handoff (or explicit candidate list), then rules, then decisions and notes for the repo.
  * Inputs: repo, branch, the recall `sources`, where saves go, whether this start follows a compaction.
  * Order inside each part is the server's (newest first). Items that do not fit the cap are left out and counted.
  */
@@ -187,6 +228,10 @@ export function startBlock({
   repo,
   branch,
   sources,
+  handoffCandidates = [],
+  handoffId: customHandoffId = '',
+  host = 'agents',
+  sessionId = '',
   saveTo = 'me',
   recallScope = '',
   teamBox = '',
@@ -204,8 +249,9 @@ export function startBlock({
   const notice = oneLine(firstSeenNotice);
   const skippedNotice = oneLine(teamSkippedNotice);
   const linked = oneLine(linkNotice);
-  const extra = compact ? compactLine(repo, branch) : '';
-  const footer = howToUse(repo, branch, saveTo, { recallScope, teamBox });
+  const hoOpts = { handoffId: customHandoffId, host, sessionId };
+  const extra = compact ? compactLine(repo, branch, hoOpts) : '';
+  const footer = howToUse(repo, branch, saveTo, { recallScope, teamBox, ...hoOpts });
   const tail = Array.isArray(appendix) ? appendix : [];
   const fixed =
     header.length +
@@ -246,7 +292,10 @@ export function startBlock({
       if (fill.add(first ? [heading, line] : [line])) first = false;
     }
   }
-  if (!list.length) fill.add(['No saved handoff, rules or decisions for this repo yet.']);
+  addHandoffCandidates(fill, handoffCandidates, now);
+  if (!list.length && !(Array.isArray(handoffCandidates) && handoffCandidates.length)) {
+    fill.add(['No saved handoff, rules or decisions for this repo yet.']);
+  }
 
   const out = [header];
   if (notice) out.push(notice);
@@ -339,6 +388,10 @@ export function linkElsewhereNotice(repo, box, dir) {
 export function noRepoStartBlock({
   folder,
   sources,
+  handoffCandidates = [],
+  handoffId: customHandoffId = '',
+  host = 'agents',
+  sessionId = '',
   rows = [],
   box = null,
   compact = false,
@@ -355,13 +408,15 @@ export function noRepoStartBlock({
   );
   if (!list.length) list.push('No repos seen on this machine yet. Use verified local or remote targets. Load them with memory_recall(context_repos=["owner/name"], mode="start").');
   const userMemRule = 'When the user says "remember", "forget", "update", etc. about something not implementation-related, log/update/forget it in Constella (memory_add, replaces=<id>, or memory_forget). For Constella teams/invites, use the constella:team skill.';
+  const target = resolveHandoffTarget({ handoffId: customHandoffId, host, sessionId });
+  const hoArgs = handoffArgsText({ ...target, repo: '<repo>' });
   const footer = [
     `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(context_repos=[...], query="...") and that repo's scope. Save a decision about a repo with subject="..." and places=[{"repo": "<repo>", "path": "...", "function_name": "..."}] (omit path/function_name when broader; one place per repo for cross-repo contracts) and THAT repo's save target. Global preferences use places=[] and to="me". ${userMemRule}`,
-    'Before stopping or switching tools, save a handoff for each repo you changed: memory_add(kind="handoff", id="handoff:<repo with / turned into ->@<branch>", places=[{"repo": "<repo>"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me").',
+    `Before stopping or switching tools, save one personal handoff for this session (listing each affected repo in places): memory_add(${hoArgs}, text="Goal / Done / Next / Open questions / Branch and key files", to="me").`,
     CODING_GUIDANCE,
     BUILD_DOCS_LINE,
   ].join('\n');
-  const extra = compact ? 'Context was just compacted. If a handoff for this work is not saved yet, save one now (see below).' : '';
+  const extra = compact ? 'Context was just compacted. If a handoff for this session is not saved yet, save one now (see below).' : '';
   const fixed =
     header.length + 1 + (extra ? extra.length + 1 : 0) + list.reduce((n, l) => n + l.length + 1, 0) + footer.length + MORE_RESERVE;
   const fill = new Filler(cap - fixed);
@@ -382,6 +437,7 @@ export function noRepoStartBlock({
       if (fill.add(first ? [heading, line] : [line])) first = false;
     }
   }
+  addHandoffCandidates(fill, handoffCandidates, now);
   const out = [header];
   if (extra) out.push(extra);
   out.push(...fill.lines);
@@ -446,6 +502,9 @@ export function fallbackBlock({
   repo,
   branch,
   compact = false,
+  handoffId: customHandoffId = '',
+  host = 'agents',
+  sessionId = '',
   recallScope = '',
   teamBox = '',
   saveTo = 'me',
@@ -453,6 +512,10 @@ export function fallbackBlock({
 }) {
   const r = safeName(repo, 'owner/name');
   const teamLabel = teamBox ? `, team: ${safeName(teamName || teamBox, teamBox)}` : '';
+  const hoOpts = { handoffId: customHandoffId, host, sessionId };
+  const target = resolveHandoffTarget(hoOpts);
+  const hoArgs = handoffArgsText({ ...target, repo: r });
+  const sidArg = target.sessionId ? `, session_id="${safeName(target.sessionId, '')}"` : '';
   const lines = [
     `Constella memory is connected for this repo (repo: ${r}, branch: ${safeName(branch, 'unknown')}${teamLabel}), but its saved rules, decisions and last handoff were not loaded automatically.`,
   ];
@@ -460,18 +523,18 @@ export function fallbackBlock({
   if (teamBox) {
     const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
     const to = safeName(saveTo || teamBox, teamBox);
-    lines.push(`Before starting, call memory_recall(repo="${r}", scope="${scope}", files=[the files you expect to touch], mode="start") to load them.`);
+    lines.push(`Before starting, call memory_recall(repo="${r}", scope="${scope}", files=[the files you expect to touch], mode="start"${sidArg}) to load them.`);
     lines.push(
-      `Save shared codebase decisions with memory_add(..., places=[{"repo": "${r}"}], to="${to}") (keep personal preferences in to="me"), and before stopping or switching tools a personal handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files", to="me"). ${userMemRule}`,
+      `Save shared codebase decisions with memory_add(..., places=[{"repo": "${r}"}], to="${to}") (keep personal preferences in to="me"), and before stopping or switching tools a personal session handoff: memory_add(${hoArgs}, text="Goal / Done / Next / Open questions / Branch and key files", to="me"). ${userMemRule}`,
     );
   } else {
-    lines.push(`Before starting, call memory_recall(repo="${r}", files=[the files you expect to touch], mode="start") to load them.`);
+    lines.push(`Before starting, call memory_recall(repo="${r}", files=[the files you expect to touch], mode="start"${sidArg}) to load them.`);
     lines.push(
-      `Save new decisions with memory_add(..., places=[{"repo": "${r}"}]), and before stopping or switching tools a handoff: memory_add(kind="handoff", id="${handoffId(repo, branch)}", places=[{"repo": "${r}"}], text="Goal / Done / Next / Open questions / Branch and key files"). ${userMemRule}`,
+      `Save new decisions with memory_add(..., places=[{"repo": "${r}"}]), and before stopping or switching tools a personal session handoff: memory_add(${hoArgs}, text="Goal / Done / Next / Open questions / Branch and key files"). ${userMemRule}`,
     );
   }
   lines.push(`${CODING_GUIDANCE} ${BUILD_DOCS_LINE}`);
-  if (compact) lines.push(compactLine(repo, branch));
+  if (compact) lines.push(compactLine(repo, branch, hoOpts));
   return lines.join('\n');
 }
 

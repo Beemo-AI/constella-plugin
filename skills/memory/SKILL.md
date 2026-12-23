@@ -102,12 +102,13 @@ Use `updated_at_ms` to order reports. Explain the conflict and check evidence fo
 
 ## 8. Handoff
 
-Save a handoff when the user pauses, switches tool or machine, finishes a chunk of work, or right after a "context was just compacted" notice:
+Save a personal per-session handoff when the user pauses, switches tool or machine, finishes a chunk of work, or right after a "context was just compacted" notice:
 
 ```
 memory_add(
   kind="handoff",
-  id="handoff:acme-web-app@feat-login",
+  id="handoff:claude-code:<session-hash>",
+  session_id="<this-session-id>",
   places=[{"repo": "acme/web-app"}],
   to="me",
   text="Goal: ...
@@ -118,9 +119,9 @@ Branch and key files: ..."
 )
 ```
 
-The id is `handoff:` + repo (lowercase) + `@` + branch, with every character outside `A-Z a-z 0-9 . _ : @ -` turned into `-`, cut to 128 characters. Example: repo `Acme/Web-App`, branch `feat/login` gives `handoff:acme-web-app@feat-login`. The session-start block prints the ready-made id; copy it. `places` keeps the real repo (`acme/web-app`).
+Copy the ready-made per-session `id` and `session_id` printed in the session-start block (format `handoff:<tool>:<opaque-hash>`, never a shared branch fallback or placeholder such as `"default"`). If your host has no session ID, capture the returned `memory_id` / `id` and pass it back on updates so this session keeps one handoff. Keep one summary per session even if the branch or affected repos change (`places` lists the affected repos). Never save a handoff as a decision.
 
-Use exactly those five parts. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. If another tool saved a handoff for the same task and branch, also pass `replaces="<its id>"`.
+Use exactly those five parts. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. When the user asks to resume a prior handoff from another tool or session, show the authorized personal candidates (`handoff_candidates`), ask them to pick one, open it with `memory_read(entry_id="<ref>")` as read-only background, and start a distinct handoff for this new session — never alter or pass `replaces` against the prior handoff.
 
 ## 9. "What did X do?" or "Where are we?"
 

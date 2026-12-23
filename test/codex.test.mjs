@@ -48,14 +48,16 @@ describe('Codex', () => {
   test('SessionStart sends X-Constella-Client: codex and prints JSON additionalContext', async () => {
     const api = await fakeApi(() => recallAnswer([{ id: 'r1', tier: 'rule', text: 'Use pnpm.' }]));
     try {
-      const res = await runHook('start', codexInput('SessionStart', { source: 'startup' }), codexEnv(api.url));
+      const startEvt = codexInput('SessionStart', { source: 'startup' });
+      const res = await runHook('start', startEvt, codexEnv(api.url));
       assert.equal(res.code, 0);
       assert.equal(res.stderr, '');
       const out = JSON.parse(res.stdout);
       assert.equal(out.hookSpecificOutput.hookEventName, 'SessionStart');
       assert.ok(out.hookSpecificOutput.additionalContext.includes('[r1]'));
+      assert.match(out.hookSpecificOutput.additionalContext, /id="handoff:codex:[0-9a-f]{24}"/);
       assert.equal(api.requests[0].headers['x-constella-client'], 'codex');
-      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', context_repos: ['acme/widget'], limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', context_repos: ['acme/widget'], limit: 50, scope: 'me', session_id: startEvt.session_id });
     } finally {
       await api.close();
     }
@@ -79,7 +81,7 @@ describe('Codex', () => {
       assert.ok(contextOf(res.stdout).includes('[f1]'));
       assert.equal(api.requests[0].headers['x-constella-client'], 'codex');
       // No SessionStart ran in this session, so this first edit also loads the repo's rules (limit 25).
-      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', repo: 'acme/widget', files: ['src/api/users.ts'], limit: 25, scope: 'me' });
+      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', repo: 'acme/widget', files: ['src/api/users.ts'], limit: 25, scope: 'me', session_id: input.session_id });
     } finally {
       await api.close();
     }

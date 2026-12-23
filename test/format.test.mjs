@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { FILE_CAP, START_CAP, ageText, clip, fallbackBlock, fileBlock, handoffId, noRepoFallbackBlock, noRepoStartBlock, startBlock } from '../scripts/lib/format.mjs';
+import { FILE_CAP, START_CAP, ageText, clip, fallbackBlock, fileBlock, noRepoFallbackBlock, noRepoStartBlock, sessionHandoffId, startBlock } from '../scripts/lib/format.mjs';
 
 import { formatStartBlock, formatFallbackBlock } from '../opencode/format.mjs';
 
@@ -55,20 +55,24 @@ describe('helpers', () => {
   });
 });
 
-describe('handoffId', () => {
-  test('only letters, digits and . _ : @ - survive; repo is lowercased', () => {
-    assert.equal(handoffId('Acme/Web-App', 'feat/login'), 'handoff:acme-web-app@feat-login');
-    assert.equal(handoffId('acme/widget', 'main'), 'handoff:acme-widget@main');
-    assert.equal(handoffId('group/sub/proj', 'Fix Bug#12'), 'handoff:group-sub-proj@Fix-Bug-12');
-    assert.equal(handoffId('a/b', ''), 'handoff:a-b@none');
-    assert.equal(handoffId('a/b', 'HEAD'), 'handoff:a-b@detached');
+describe('sessionHandoffId', () => {
+  test('derives deterministic opaque per-session handoff IDs and fresh handles for placeholders', () => {
+    const a = sessionHandoffId({ host: 'claude-code', sessionId: 'sess-1' });
+    const b = sessionHandoffId({ host: 'claude-code', sessionId: 'sess-1' });
+    const c = sessionHandoffId({ host: 'claude-code', sessionId: 'sess-2' });
+    assert.equal(a, b);
+    assert.notEqual(a, c);
+    assert.match(a, /^handoff:claude-code:[0-9a-f]{24}$/);
+    const d1 = sessionHandoffId({ host: 'opencode', sessionId: 'default' });
+    const d2 = sessionHandoffId({ host: 'opencode', sessionId: 'default' });
+    assert.notEqual(d1, d2);
+    assert.match(d1, /^handoff:opencode:task_[0-9a-f]{24}$/);
   });
 
   test('always matches the server rule and is at most 128 characters', () => {
-    const id = handoffId('owner/'.repeat(30), 'branch/'.repeat(30));
+    const id = sessionHandoffId({ host: 'ö/ü', handle: 'x'.repeat(200) });
     assert.ok(id.length <= 128);
     assert.match(id, /^[A-Za-z0-9._:@-]{1,128}$/);
-    assert.match(handoffId('ö/ü', 'ç'), /^[A-Za-z0-9._:@-]+$/);
   });
 });
 
@@ -85,7 +89,7 @@ describe('startBlock', () => {
   });
 
   test('order is handoff, rules, then file and repo notes, with the how-to footer', () => {
-    const text = startBlock({ repo: 'acme/widget', branch: 'main', sources: sample(), saveTo: 'me', now: NOW });
+    const text = startBlock({ repo: 'acme/widget', branch: 'main', sources: sample(), saveTo: 'me', host: 'claude-code', sessionId: 'sess-alpha', now: NOW });
     const at = (s) => text.indexOf(s);
     assert.ok(text.startsWith('Constella memory (repo: acme/widget, branch: main)'));
     assert.ok(at('Last handoff (codex, 3 h ago, id h1):') > 0);
@@ -96,7 +100,10 @@ describe('startBlock', () => {
     assert.ok(text.includes('Goal: ship login\nDone: form\nNext: tests'));
     assert.ok(text.includes('memory_recall(context_repos=["acme/widget"]'));
     assert.ok(text.includes('to="me"'));
-    assert.ok(text.includes('id="handoff:acme-widget@main"'));
+    const expectedId = sessionHandoffId({ host: 'claude-code', sessionId: 'sess-alpha' });
+    assert.ok(text.includes(`id="${expectedId}"`));
+    assert.ok(text.includes('session_id="sess-alpha"'));
+    assert.ok(!text.includes('replaces=<its id>'), 'must never instruct replacing another tool handoff');
     assert.ok(text.includes('https://www.constella.app/dev/docs'));
     assert.ok(text.length <= START_CAP);
   });
@@ -141,10 +148,53 @@ describe('startBlock', () => {
   });
 
   test('names cannot break out of the quotes', () => {
-    const text = startBlock({ repo: 'a/b"); evil("', branch: 'x`y', sources: [], now: NOW });
+    const text = startBlock({ repo: 'a/b"); evil("', branch: 'x`y', sources: [], host: 'claude-code', sessionId: 's`1"); evil', now: NOW });
     assert.ok(!text.includes('"); evil'));
-    assert.ok(text.includes('id="handoff:a-b----evil--@x-y"'));
+    assert.match(text, /id="handoff:claude-code:[0-9a-f]{24}"/);
     assert.ok(!text.includes('`'));
+  });
+
+  test('renders explicit handoffCandidates pick list without auto-loading as Last handoff', () => {
+    const text = startBlock({
+      repo: 'acme/widget',
+      branch: 'main',
+      sources: [{ id: 'r1', tier: 'rule', text: 'Always test.' }],
+      handoffCandidates: [
+        {
+          id: 'rec-codex-1',
+          ref: 'rec-codex-1',
+          title: 'Checkout refactor',
+          repos: ['acme/widget'],
+          tool: 'codex',
+          saved_by: 'codex',
+          updated_at_ms: NOW - 2 * HOUR,
+          is_legacy: false,
+        },
+        {
+          id: 'rec-legacy-1',
+          ref: 'rec-legacy-1',
+          title: 'Old branch summary',
+          repos: ['acme/widget'],
+          tool: 'claudecode',
+          saved_by: 'claudecode',
+          updated_at_ms: NOW - 4 * HOUR,
+          is_legacy: true,
+        },
+      ],
+      host: 'claude-code',
+      sessionId: 'sess-fresh',
+      now: NOW,
+    });
+    assert.ok(!text.includes('Last handoff ('), 'brand-new session must not render another session as Last handoff');
+    assert.ok(text.includes('Recent personal handoffs (not auto-loaded'));
+    assert.ok(text.includes('Checkout refactor (repos acme/widget, codex, 2 h ago)   [rec-codex-1]'));
+    assert.ok(text.includes('Old branch summary (repos acme/widget, claudecode, 4 h ago, legacy branch)   [rec-legacy-1]'));
+
+    // Placeholder session IDs never become deterministic handoff IDs.
+    const def1 = sessionHandoffId({ host: 'opencode', sessionId: 'default' });
+    const def2 = sessionHandoffId({ host: 'opencode', sessionId: 'default' });
+    assert.notEqual(def1, def2);
+    assert.match(def1, /^handoff:opencode:task_[0-9a-f]{24}$/);
   });
 });
 
