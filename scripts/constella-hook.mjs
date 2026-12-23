@@ -54,6 +54,7 @@ import {
   markRepoSeen,
   pruneSessions,
   rememberTeamAccessDenied,
+  resolveSessionIdentity,
   saveState,
 } from './lib/state.mjs';
 
@@ -100,13 +101,17 @@ function remaining(started, budget) {
   return Math.max(50, budget - (Date.now() - started) - SAFETY_MS);
 }
 
-/** SessionStart: recall the handoff, rules and repo items, and print them as one compact block. */
+/** SessionStart: recall this session's handoff (or explicit candidates), rules and repo items as one compact block. */
 async function runStart({ env, input, host, started, budget }) {
   const compact = input.source === 'compact';
   const cwd = input.cwd || process.cwd();
-  fallbackOutput = contextJson('SessionStart', fallbackBlock({ repo: '', branch: '', compact }));
+  const identity = resolveSessionIdentity({ env, input, host });
+  fallbackOutput = contextJson(
+    'SessionStart',
+    fallbackBlock({ repo: '', branch: '', compact, host, sessionId: identity.sessionId, handoffId: identity.handoffId }),
+  );
   const info = await detectRepo(cwd, 700);
-  if (!info.top) return runStartNoRepo({ env, input, host, started, budget, cwd, compact });
+  if (!info.top) return runStartNoRepo({ env, input, host, started, budget, cwd, compact, identity });
   const repoConfig = readRepoConfig(info.top);
   const deniedCached = Boolean(repoConfig && isTeamAccessDenied(env, repoConfig.team));
   let resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo, deniedTeam: deniedCached });
@@ -117,6 +122,9 @@ async function runStart({ env, input, host, started, budget }) {
         repo: scopeInfo.repo,
         branch: info.branch,
         compact,
+        host,
+        sessionId: identity.sessionId,
+        handoffId: identity.handoffId,
         recallScope: scopeInfo.recallScope,
         teamBox: scopeInfo.team,
         saveTo: scopeInfo.saveTo,
@@ -127,6 +135,7 @@ async function runStart({ env, input, host, started, budget }) {
   fallbackOutput = fallback;
   pruneSessions(env);
   recordRepo(env, { top: info.top, repo: resolved.repo });
+  saveState(identity.state);
 
   const key = apiKey(env);
   if (!key) {
@@ -135,12 +144,19 @@ async function runStart({ env, input, host, started, budget }) {
   }
   const base = apiBase(env);
   let didFallback = deniedCached;
+  const startArgs = {
+    mode: 'start',
+    ...implicitRepo(resolved.repo),
+    limit: 50,
+    scope: resolved.recallScope,
+    ...(identity.sessionId ? { session_id: identity.sessionId } : {}),
+  };
   let res = await callTool({
     base,
     key,
     client: host,
     name: 'memory_recall',
-    args: { mode: 'start', ...implicitRepo(resolved.repo), limit: 50, scope: resolved.recallScope },
+    args: startArgs,
     timeoutMs: remaining(started, budget),
   });
   // Outside contributor cloned a team repo: fall back cleanly to personal memory and cache the denial for 1 hour.
@@ -155,7 +171,7 @@ async function runStart({ env, input, host, started, budget }) {
       key,
       client: host,
       name: 'memory_recall',
-      args: { mode: 'start', ...implicitRepo(resolved.repo), limit: 50, scope: 'me' },
+      args: { ...startArgs, scope: 'me' },
       timeoutMs: remaining(started, budget),
     });
   }
@@ -164,6 +180,7 @@ async function runStart({ env, input, host, started, budget }) {
     debugLog(env, { mode: 'start', host, outcome: 'fallback', status: res.status, code: res.code, error: res.error, repo: resolved.repo, ms: Date.now() - started });
     return finish(fallback);
   }
+  const handoffCandidates = Array.isArray(res.result.handoff_candidates) ? res.result.handoff_candidates : [];
 
   // First-time repo initialization notice (never mark seen on a team-access fallback).
   let firstSeenNotice = '';
@@ -185,6 +202,10 @@ async function runStart({ env, input, host, started, budget }) {
     repo: resolved.repo,
     branch: info.branch,
     sources,
+    handoffCandidates,
+    handoffId: identity.handoffId,
+    host,
+    sessionId: identity.sessionId,
     saveTo: resolved.saveTo,
     recallScope: resolved.recallScope,
     teamBox: resolved.team,
@@ -197,13 +218,8 @@ async function runStart({ env, input, host, started, budget }) {
   });
 
   // Remember what this context now holds, so the file hook does not repeat it. A compaction or /clear
-  // starts a fresh context, so the folders asked before are asked again.
-  const state = loadState(env, input.session_id);
-  if (compact || input.source === 'clear') {
-    state.asked.clear();
-    state.shown.clear();
-    state.loaded.clear();
-  }
+  // starts a fresh context (already cleared in resolveSessionIdentity).
+  const state = identity.state;
   if (resolved.repo) state.loaded.add(resolved.repo);
   for (const src of sources) {
     if (src && src.id != null && wasShown(text, src.id)) state.shown.add(String(src.id));
@@ -250,7 +266,7 @@ function linkedElsewhere(env, resolved, top) {
  * repo name from the folder. It loads the handoff and rules with mode="start", lists the repos on this
  * machine (the git repos right inside this folder first), each with its own box, and records those repos.
  */
-async function runStartNoRepo({ env, input, host, started, budget, cwd, compact }) {
+async function runStartNoRepo({ env, input, host, started, budget, cwd, compact, identity }) {
   const folder = path.basename(path.resolve(cwd)) || cwd;
   const config = readRepoConfig(cwd);
   const deniedCached = Boolean(config && isTeamAccessDenied(env, config.team));
@@ -262,6 +278,7 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact 
   const fallback = contextJson('SessionStart', noRepoFallbackBlock({ folder, rows }));
   fallbackOutput = fallback;
   pruneSessions(env);
+  saveState(identity.state);
 
   const key = apiKey(env);
   if (!key) {
@@ -269,7 +286,12 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact 
     return finish(fallback);
   }
   const base = apiBase(env);
-  const args = { mode: 'start', limit: 50, scope: resolved.recallScope };
+  const args = {
+    mode: 'start',
+    limit: 50,
+    scope: resolved.recallScope,
+    ...(identity.sessionId ? { session_id: identity.sessionId } : {}),
+  };
   Object.assign(args, implicitRepo(resolved.repo));
   let res = await callTool({ base, key, client: host, name: 'memory_recall', args, timeoutMs: remaining(started, budget) });
   let current = box;
@@ -284,13 +306,19 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact 
     debugLog(env, { mode: 'start', host, outcome: 'fallback', status: res.status, code: res.code, error: res.error, repo: '', ms: Date.now() - started });
     return finish(fallback);
   }
-  const text = noRepoStartBlock({ folder, sources, rows, box: current, compact });
-  const state = loadState(env, input.session_id);
-  if (compact || input.source === 'clear') {
-    state.asked.clear();
-    state.shown.clear();
-    state.loaded.clear();
-  }
+  const handoffCandidates = Array.isArray(res.result.handoff_candidates) ? res.result.handoff_candidates : [];
+  const text = noRepoStartBlock({
+    folder,
+    sources,
+    handoffCandidates,
+    handoffId: identity.handoffId,
+    host,
+    sessionId: identity.sessionId,
+    rows,
+    box: current,
+    compact,
+  });
+  const state = identity.state;
   if (resolved.repo) state.loaded.add(resolved.repo);
   for (const src of sources) {
     if (src && src.id != null && wasShown(text, src.id)) state.shown.add(String(src.id));
@@ -322,7 +350,8 @@ async function runFile({ env, input, host, started, budget }) {
     return finish('');
   }
 
-  const state = loadState(env, input.session_id);
+  const identity = resolveSessionIdentity({ env, input, host });
+  const state = identity.state;
   const base = apiBase(env);
   const parts = [];
   for (const group of groups.slice(0, 2)) {
@@ -351,7 +380,15 @@ async function runFile({ env, input, host, started, budget }) {
         graphNeighbors = { files: gn.neighborFiles, concepts: gn.concepts };
       }
     }
-    const args = { mode: 'start', repo: resolved.repo, files: asked, limit: loaded ? 6 : 25, scope: resolved.recallScope, ...(graphNeighbors ? { graph_neighbors: graphNeighbors } : {}) };
+    const args = {
+      mode: 'start',
+      repo: resolved.repo,
+      files: asked,
+      limit: loaded ? 6 : 25,
+      scope: resolved.recallScope,
+      ...(identity.sessionId ? { session_id: identity.sessionId } : {}),
+      ...(graphNeighbors ? { graph_neighbors: graphNeighbors } : {}),
+    };
     let res = await callTool({ base, key, client: host, name: 'memory_recall', args, timeoutMs: remaining(started, budget) });
     if (!res.ok && resolved.shared && res.status === 403 && res.code === 'not_a_team_member') {
       rememberTeamAccessDenied(env, resolved.team);

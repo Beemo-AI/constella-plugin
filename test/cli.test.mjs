@@ -89,30 +89,60 @@ describe('constella CLI', () => {
     assert.equal((await cli(api, ['forget'])).code, 2);
   });
 
-  test('handoff: fills kind, id and place from git', async () => {
-    const res = await cli(api, ['handoff', '--text', 'Goal: a\nDone: b\nNext: c\nOpen questions: d\nBranch and key files: e']);
-    assert.equal(res.code, 0, res.stdout);
-    assert.deepEqual(api.requests.at(-1).body.arguments, {
-      text: 'Goal: a\nDone: b\nNext: c\nOpen questions: d\nBranch and key files: e',
-      to: 'me',
-      kind: 'handoff',
-      id: 'handoff:acme-widget@feat-login',
-      places: [{ repo: 'acme/widget' }],
-    });
+  test('handoff: fills kind, opaque per-session/task id (never branch fallback), and place from git', async () => {
+    const res1 = await cli(api, ['handoff', '--text', 'Goal: a\nDone: b\nNext: c\nOpen questions: d\nBranch and key files: e']);
+    assert.equal(res1.code, 0, res1.stdout);
+    const args1 = api.requests.at(-1).body.arguments;
+    assert.equal(args1.kind, 'handoff');
+    assert.equal(args1.to, 'me');
+    assert.deepEqual(args1.places, [{ repo: 'acme/widget' }]);
+    assert.match(args1.id, /^handoff:agents:task_[0-9a-f]{24}$/);
+    assert.equal('session_id' in args1, false);
+
+    // Without --session-id, two invocations mint distinct task handles (never colliding on branch!).
+    const res2 = await cli(api, ['handoff', '--text', 'Goal: second task']);
+    assert.equal(res2.code, 0, res2.stdout);
+    assert.notEqual(api.requests.at(-1).body.arguments.id, args1.id);
+
+    // With --session-id, deterministic per-session ID + session_id sent cleanly.
+    const res3 = await cli(api, ['handoff', '--session-id', 'ci-job-42', '--text', 'Goal: third']);
+    const res4 = await cli(api, ['handoff', '--session-id', 'ci-job-42', '--text', 'Goal: third refresh']);
+    assert.equal(res3.code, 0, res3.stdout);
+    assert.equal(res4.code, 0, res4.stdout);
+    const args3 = api.requests.at(-2).body.arguments;
+    const args4 = api.requests.at(-1).body.arguments;
+    assert.match(args3.id, /^handoff:agents:[0-9a-f]{24}$/);
+    assert.equal(args3.id, args4.id);
+    assert.equal(args3.session_id, 'ci-job-42');
+
+    // Placeholder "default" is rejected and never becomes a shared deterministic session id.
+    await cli(api, ['handoff', '--session-id', 'default', '--text', 'Goal: placeholder']);
+    const argsDef = api.requests.at(-1).body.arguments;
+    assert.match(argsDef.id, /^handoff:agents:task_[0-9a-f]{24}$/);
+    assert.equal('session_id' in argsDef, false);
   });
 
-  test('where: prints repo, branch and the ready-made handoff id, needs no key', async () => {
+  test('where: prints repo, branch and an opaque handoff id (never branch fallback), needs no key', async () => {
     const res = await cli(api, ['where'], { key: null });
     assert.equal(res.code, 0, res.stdout);
-    assert.deepEqual(JSON.parse(res.stdout), { repo: 'acme/widget', branch: 'feat/login', handoff_id: 'handoff:acme-widget@feat-login' });
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.repo, 'acme/widget');
+    assert.equal(parsed.branch, 'feat/login');
+    assert.match(parsed.handoff_id, /^handoff:agents:task_[0-9a-f]{24}$/);
+
+    const withSid = await cli(api, ['where', '--session-id', 'cli-sess-9'], { key: null });
+    const parsedSid = JSON.parse(withSid.stdout);
+    assert.equal(parsedSid.session_id, 'cli-sess-9');
+    assert.match(parsedSid.handoff_id, /^handoff:agents:[0-9a-f]{24}$/);
   });
 
-  test('handoff with --repo and --branch builds a valid id', async () => {
-    await cli(api, ['handoff', '--text', 'Goal: x', '--repo', 'Acme/Web-App', '--branch', 'feat/login', '--replaces', 'handoff:acme-web-app@feat-login']);
+  test('handoff with --repo, --session-id, and explicit --id preserves explicit id and places', async () => {
+    await cli(api, ['handoff', '--text', 'Goal: x', '--repo', 'Acme/Web-App', '--branch', 'feat/login', '--session-id', 'sess-x', '--id', 'handoff:custom-1', '--replaces', 'old-ref']);
     const args = api.requests.at(-1).body.arguments;
-    assert.equal(args.id, 'handoff:acme-web-app@feat-login');
+    assert.equal(args.id, 'handoff:custom-1');
+    assert.equal(args.session_id, 'sess-x');
     assert.deepEqual(args.places, [{ repo: 'acme/web-app' }]);
-    assert.equal(args.replaces, 'handoff:acme-web-app@feat-login');
+    assert.equal(args.replaces, 'old-ref');
   });
 
   test('no key: exit 2, says where to get one, makes no request', async () => {

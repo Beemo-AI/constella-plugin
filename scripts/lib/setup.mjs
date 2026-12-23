@@ -233,11 +233,16 @@ export async function whatIsThere({ found, repo = '', client = 'agents' }) {
     callTool({ base: found.base, key: found.key, client, name: 'notes_recent', args: { limit: 1 }, timeoutMs: 8000 }),
   ]);
   const sources = recall.ok && recall.result && Array.isArray(recall.result.sources) ? recall.result.sources.filter((s) => s && typeof s === 'object') : [];
-  const handoff = sources.find((s) => s.tier === 'handoff') || null;
+  const handoffCandidates =
+    recall.ok && recall.result && Array.isArray(recall.result.handoff_candidates)
+      ? recall.result.handoff_candidates.filter((c) => c && typeof c === 'object')
+      : [];
+  const handoff = sources.find((s) => s.tier === 'handoff') || handoffCandidates[0] || null;
   const newest = sources.find((s) => s.tier !== 'handoff') || null;
   const list = notes.ok ? notes.result : null;
   const rows = Array.isArray(list) ? list : list && typeof list === 'object' ? list.notes || list.sources || list.results || list.items || [] : [];
-  return { memories: sources.length, handoff, newest, library: Array.isArray(rows) && rows.length > 0 };
+  const totalMemories = sources.length + (sources.some((s) => s.tier === 'handoff') ? 0 : handoffCandidates.length);
+  return { memories: totalMemories, handoff, newest, library: Array.isArray(rows) && rows.length > 0 };
 }
 
 /** A saved title made ready to sit inside a question: one line, no end mark, at most 70 characters. */

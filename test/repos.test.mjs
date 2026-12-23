@@ -434,10 +434,11 @@ describe('session start with other repos', () => {
     const api = await fakeApi(() => recallAnswer([{ id: 'r1', tier: 'rule', text: 'Plain words in replies.' }]));
     try {
       const env = freshEnv(api.url);
-      const res = await runHook('start', session(ws.parent, 'SessionStart', { source: 'startup' }), env);
+      const startEvt = session(ws.parent, 'SessionStart', { source: 'startup' });
+      const res = await runHook('start', startEvt, env);
       assert.equal(res.code, 0);
       assert.equal(res.stderr, '');
-      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests[0].body.arguments, { mode: 'start', limit: 50, scope: 'me', session_id: startEvt.session_id });
       const text = contextOf(res.stdout);
       assert.ok(text.startsWith(`Constella memory (no git repo here: ${path.basename(ws.parent)})`));
       assert.ok(text.includes('[r1]'));
@@ -491,13 +492,14 @@ describe('session start with other repos', () => {
     try {
       const env = freshEnv(api.url);
       await runHook('start', session(ws.parent, 'SessionStart', { source: 'startup' }), env);
-      const res = await runHook('start', session(ws.personal, 'SessionStart', { source: 'startup' }), env);
+      const personalEvt = session(ws.personal, 'SessionStart', { source: 'startup' });
+      const res = await runHook('start', personalEvt, env);
       const text = contextOf(res.stdout);
       assert.ok(text.startsWith('Constella memory (repo: me/my-site'));
       assert.ok(!text.includes('acme/'), 'no work repo names in a personal session');
       assert.ok(!text.includes('client/'));
       assert.ok(!text.includes('team:'));
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['me/my-site'], limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['me/my-site'], limit: 50, scope: 'me', session_id: personalEvt.session_id });
     } finally {
       await api.close();
     }
@@ -510,10 +512,11 @@ describe('session start with other repos', () => {
     try {
       const env = freshEnv(api.url);
       await runHook('start', session(ws.backend, 'SessionStart', { source: 'startup' }), env);
-      const res = await runHook('start', session(clone, 'SessionStart', { source: 'startup' }), env);
+      const cloneEvt = session(clone, 'SessionStart', { source: 'startup' });
+      const res = await runHook('start', cloneEvt, env);
       const text = contextOf(res.stdout);
       assert.ok(text.includes(`acme/backend is linked to team Acme in another folder (${ws.backend})`), text);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['acme/backend'], limit: 50, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', context_repos: ['acme/backend'], limit: 50, scope: 'me', session_id: cloneEvt.session_id });
     } finally {
       await api.close();
     }
@@ -543,12 +546,12 @@ describe('editing a file in another repo', () => {
 
       // Same repo as the session: the usual file call.
       await runHook('file', edit(path.join(ws.personal, 'src', 'a.md')), env);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['src/a.md'], limit: 6, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['src/a.md'], limit: 6, scope: 'me', session_id: start.session_id });
 
       // First edit in the team backend, from a session that started in a personal repo.
       const first = await runHook('file', edit(path.join(ws.backend, 'core', 'auth', 'x.py')), env);
       assert.equal(first.code, 0);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['core/auth/x.py'], limit: 25, scope: `me+${TEAM_A}` });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['core/auth/x.py'], limit: 25, scope: `me+${TEAM_A}`, session_id: start.session_id });
       const text = contextOf(first.stdout);
       assert.ok(text.startsWith('Constella memory for acme/backend (team Acme)'), text);
       assert.ok(text.includes(`Saves about acme/backend go to to="${TEAM_A}"`));
@@ -560,7 +563,7 @@ describe('editing a file in another repo', () => {
       await runHook('file', edit(path.join(ws.backend, 'core', 'auth', 'y.py')), env);
       assert.equal(api.requests.length, calls);
       const second = await runHook('file', edit(path.join(ws.backend, 'products', 'billing', 'y.py')), env);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['products/billing/y.py'], limit: 6, scope: `me+${TEAM_A}` });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['products/billing/y.py'], limit: 6, scope: `me+${TEAM_A}`, session_id: start.session_id });
       const text2 = contextOf(second.stdout);
       assert.ok(text2.includes('[fb2]') && !text2.includes('[rb]'));
       // File-edit recall remains strictly advisory; recent edits are never auto-attached to saves.
@@ -586,7 +589,7 @@ describe('editing a file in another repo', () => {
       const start = session(ws.parent, 'SessionStart', { source: 'startup' });
       await runHook('start', start, env);
       const res = await runHook('file', { ...start, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(ws.personal, 'new', 'page.md'), content: '' } }, env);
-      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['new/page.md'], limit: 25, scope: 'me' });
+      assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'me/my-site', files: ['new/page.md'], limit: 25, scope: 'me', session_id: start.session_id });
       const text = contextOf(res.stdout);
       assert.ok(text.includes('Constella memory for me/my-site (personal)'));
       assert.ok(text.includes('Saves about me/my-site go to to="me"'));

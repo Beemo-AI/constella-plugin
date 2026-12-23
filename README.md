@@ -3,9 +3,9 @@
 One memory for all your AI coding tools.
 
 - Decisions, rules and lessons you save in one tool (Claude Code, Codex, Cursor, others) come back in all the others.
-- When a session starts, the AI sees the last handoff, the rules and the decisions for the repo you are in.
+- When a session starts, the AI sees the rules, the decisions for the repo you are in, and this session's own handoff (or a pick list of recent personal handoffs on a new session, without auto-loading another session's work).
 - Before the AI edits a folder for the first time, it sees what was saved about that folder.
-- When you stop or switch tools, the AI saves a handoff (goal, done, next, open questions), so the next one picks up.
+- When you stop or switch tools, the AI saves a personal per-session handoff (goal, done, next, open questions), so you can explicitly resume it in another tool while keeping each session's summary separate.
 - It all lives in your Constella account, so you can see and change it in the Constella app.
 
 The repo is `Beemo-AI/constella-plugin` on GitHub. You can install from there, or from a clone on your machine with the local folder path.
@@ -209,7 +209,7 @@ node scripts/constella.mjs handoff --text "Goal: ... Done: ... Next: ... Open qu
 
 `--repo owner/name` overrides the repo found by git. `--client <name>` names the tool (default `agents`). `CONSTELLA_API_URL` points it at another server.
 
-Handoff ids look like `handoff:acme-web-app@feat-login`: `handoff:` + repo (lowercase) + `@` + branch, with every character outside letters, digits and `. _ : @ -` turned into `-`, cut to 128 characters. Every memory `id` follows the same character rule.
+Per-session handoff ids look like `handoff:agents:<24-hex>` when `--session-id` is given (or a fresh opaque `handoff:agents:task_<24-hex>` handle without one), so parallel sessions on the same branch never overwrite each other. Every memory `id` may use only letters, digits and `. _ : @ -` (at most 128 characters).
 
 ## Turn the hooks off
 
