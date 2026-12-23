@@ -203,7 +203,6 @@ async function runStart({ env, input, host, started, budget }) {
     state.asked.clear();
     state.shown.clear();
     state.loaded.clear();
-    state.edited.clear();
   }
   if (resolved.repo) state.loaded.add(resolved.repo);
   for (const src of sources) {
@@ -291,7 +290,6 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact 
     state.asked.clear();
     state.shown.clear();
     state.loaded.clear();
-    state.edited.clear();
   }
   if (resolved.repo) state.loaded.add(resolved.repo);
   for (const src of sources) {
@@ -332,8 +330,6 @@ async function runFile({ env, input, host, started, budget }) {
     const deniedCached = Boolean(repoConfig && isTeamAccessDenied(env, repoConfig.team));
     let resolved = resolveRepoScope({ env, repoConfig, detectedRepo: group.detected, deniedTeam: deniedCached });
     const rels = [...new Set(group.rels)];
-    // Record verified edited repo-relative paths for advisory context only (never auto-evidence for saves).
-    rels.forEach((rel) => state.edited.add(askKey(resolved.repo, rel)));
     const loaded = state.loaded.has(resolved.repo);
     const fresh = rels.filter((rel) => !state.asked.has(askKey(resolved.repo, folderOf(rel)))).slice(0, 5);
     if (loaded && !fresh.length) continue;

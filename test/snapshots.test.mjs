@@ -363,3 +363,89 @@ test('Codex snapshot extracts apply_patch inputs, caps at 50 paths per turn, fil
   assert.ok(!turns[1].paths.some((p) => p.includes('.env') || p.includes('.pem') || p.includes('outside') || p.includes('leaked_from_output')));
   assert.deepEqual(turns[3], { role: 'assistant', text: 'Done.' });
 });
+
+test('Claude attaches text->edit->text to preceding assistant turn, drops rejected edits, and omits paths when --repo is omitted', async t => {
+  const { api, write, cli } = await setup(t, 'claude-code');
+  const repoA = makeRepo({ remote: 'https://github.com/fullbloom/api.git', branch: 'main' });
+  t.after(() => removeDir(repoA.parent));
+  fs.mkdirSync(path.join(repoA.dir, 'core'), { recursive: true });
+
+  const row = (role, content) => ({ sessionId: session, type: role, cwd: repoA.dir, message: { role, content } });
+  write([
+    row('user', 'Update billing and auth.'),
+    row('assistant', [{ type: 'text', text: 'First I am updating billing.' }]),
+    row('assistant', [
+      { type: 'tool_use', id: 'tu_bill', name: 'Edit', input: { file_path: path.join(repoA.dir, 'core/billing.py') } },
+      { type: 'tool_use', id: 'tu_refused', name: 'Edit', input: { file_path: path.join(repoA.dir, 'core/refused.py') } },
+    ]),
+    row('user', [
+      { type: 'tool_result', tool_use_id: 'tu_bill', content: 'ok' },
+      { type: 'tool_result', tool_use_id: 'tu_refused', is_error: true, content: 'User declined edit' },
+    ]),
+    row('assistant', [{ type: 'text', text: 'Now auth: sessions expire in 24h.' }]),
+    row('assistant', [{ type: 'tool_use', id: 'tu_auth', name: 'Edit', input: { file_path: path.join(repoA.dir, 'core/auth.py') } }]),
+    row('user', [{ type: 'tool_result', tool_use_id: 'tu_auth', content: 'ok' }]),
+    row('assistant', [{ type: 'text', text: 'All tests pass.' }]),
+    row('user', '/generate-memory'),
+  ]);
+
+  // With --repo confirmed: billing edit attaches to billing text, auth edit attaches to auth text, refused edit dropped, final turn clean.
+  const res = await cli('generate-memory', '--repo', 'fullbloom/api');
+  assert.equal(res.code, 0, res.stdout);
+  assert.deepEqual(api.requests[0].body.turns, [
+    { role: 'user', text: 'Update billing and auth.' },
+    { role: 'assistant', text: 'First I am updating billing.', repo: 'fullbloom/api', paths: ['core/billing.py'] },
+    { role: 'assistant', text: 'Now auth: sessions expire in 24h.', repo: 'fullbloom/api', paths: ['core/auth.py'] },
+    { role: 'assistant', text: 'All tests pass.' },
+  ]);
+
+  // Without --repo (general discussion): zero repo/paths attached to any turn.
+  const general = await cli('generate-memory');
+  assert.equal(general.code, 0, general.stdout);
+  assert.deepEqual(api.requests[1].body.turns, [
+    { role: 'user', text: 'Update billing and auth.' },
+    { role: 'assistant', text: 'First I am updating billing.' },
+    { role: 'assistant', text: 'Now auth: sessions expire in 24h.' },
+    { role: 'assistant', text: 'All tests pass.' },
+  ]);
+});
+
+test('Codex 0.179+ FileChange map (completed only) and turn_context.cwd attach verified paths without nested-repo leaks', async t => {
+  const { api, write, cli } = await setup(t, 'codex');
+  const repoA = makeRepo({ remote: 'https://github.com/fullbloom/api.git', branch: 'main' });
+  const repoB = makeRepo({ remote: 'https://github.com/fullbloom/web.git', branch: 'main' });
+  t.after(() => { removeDir(repoA.parent); removeDir(repoB.parent); });
+  fs.mkdirSync(path.join(repoA.dir, 'core'), { recursive: true });
+  fs.mkdirSync(path.join(repoB.dir, 'src'), { recursive: true });
+
+  const fileChange = (id, status, changes) => ({
+    type: 'event_msg',
+    payload: { type: 'item_completed', thread_id: session, item: { id, type: 'FileChange', status, changes } },
+  });
+
+  write([
+    meta('paginated', 'cli'),
+    user('u1', 'Rename commit helper and update web login.'),
+    assistant('a1', 'Updated backend commit helper.'),
+    fileChange('fc1', 'completed', {
+      [path.join(repoA.dir, 'core/old_commit.py')]: { kind: 'update', move_path: path.join(repoA.dir, 'core/commit.py') },
+    }),
+    // Failed/declined FileChange must not be attached.
+    fileChange('fc_bad', 'failed', {
+      [path.join(repoA.dir, 'core/never_applied.py')]: { kind: 'update' },
+    }),
+    // turn_context switches cwd to repoB for relative patch paths.
+    { type: 'turn_context', payload: { cwd: repoB.dir } },
+    assistant('a2', 'Updated web login client.'),
+    { type: 'event_msg', payload: { type: 'patch_apply_begin', thread_id: session, changes: { 'src/login.ts': { update: {} } } } },
+    user('cmd', '$constella:generate-memory --repo fullbloom/api --repo fullbloom/web'),
+  ]);
+
+  const res = await cli('generate-memory', '--repo', 'fullbloom/api', '--repo', 'fullbloom/web');
+  assert.equal(res.code, 0, res.stdout);
+  assert.deepEqual(api.requests[0].body.turns, [
+    { role: 'user', text: 'Rename commit helper and update web login.' },
+    { role: 'assistant', text: 'Updated backend commit helper.', repo: 'fullbloom/api', paths: ['core/old_commit.py', 'core/commit.py'] },
+    { role: 'assistant', text: 'Updated web login client.', repo: 'fullbloom/web', paths: ['src/login.ts'] },
+  ]);
+});

@@ -272,15 +272,30 @@ describe('save guard (memory_add)', () => {
     assert.equal(isValidRepoSlug('local-only'), false);
     assert.equal(normalizeSafeRelPath('./core/auth/x.py'), 'core/auth/x.py');
     assert.equal(normalizeSafeRelPath('core/auth/'), 'core/auth');
-    for (const bad of ['/etc/passwd', '../escape.py', 'a/../b.py', '.git/config', 'C:\\secret.txt', 'https://example.com/a', '']) {
+    for (const bad of ['/etc/passwd', '../escape.py', 'a/../b.py', '.git/config', '.GIT/config', 'sub/.git/config', 'C:\\secret.txt', 'https://example.com/a', '']) {
       assert.equal(normalizeSafeRelPath(bad), null, `expected null for ${bad}`);
     }
-    assert.equal(isSensitiveRelPath('.env'), true);
-    assert.equal(isSensitiveRelPath('.env.production'), true);
+    for (const secret of [
+      '.env', '.env.production', 'prod.env', '.envrc', '.git-credentials',
+      'certs/server.pem', '.ssh/id_rsa', '.docker/config.json',
+      'config/firebase-admin.json', 'keys/service_account.json', 'infra/terraform.tfvars',
+    ]) {
+      assert.equal(isSensitiveRelPath(secret), true, `expected sensitive for ${secret}`);
+    }
     assert.equal(isSensitiveRelPath('.env.example'), false);
-    assert.equal(isSensitiveRelPath('certs/server.pem'), true);
-    assert.equal(isSensitiveRelPath('.ssh/id_rsa'), true);
     assert.equal(isSensitiveRelPath('core/auth/x.py'), false);
+
+    // Nested git repo inside outer repo gets its OWN repo slug, never credited to the enclosing repo.
+    const nested = gitRepo(path.join(ws.backend, 'vendor'), 'private-lib', {
+      remote: 'git@github.com:SecretCo/Private-Lib.git',
+      files: { 'src/lib.py': '' },
+    });
+    // Active embedded worktree (.claude/worktrees/feat) normalizes to its own worktree root (core/commit.py).
+    const wtDir = path.join(ws.backend, '.claude', 'worktrees', 'feat');
+    fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+    execFileSync('git', ['-C', ws.backend, 'worktree', 'add', '-q', '--detach', wtDir], { stdio: 'ignore', env: cleanEnv() });
+    fs.mkdirSync(path.join(wtDir, 'core'), { recursive: true });
+    fs.writeFileSync(path.join(wtDir, 'core', 'commit.py'), '');
 
     // Relative paths without a verified cwd are dropped rather than guessed from process.cwd().
     assert.deepEqual(await filesByRepo(['core/auth/x.py'], ''), []);
@@ -289,6 +304,9 @@ describe('save guard (memory_add)', () => {
         path.join(ws.backend, 'core/auth/x.py'),
         path.join(ws.backend, '.git/HEAD'),
         '/tmp/outside-any-repo.txt',
+        path.join(nested, 'src/lib.py'),
+        path.join(wtDir, 'core/commit.py'),
+        path.join(ws.backend, '.claude/worktrees/deleted-wt/core/gone.py'),
         path.join(ws.web, 'package.json'),
       ],
       ws.backend,
@@ -297,6 +315,8 @@ describe('save guard (memory_add)', () => {
       grouped.map((g) => ({ detected: g.detected, rels: g.rels })),
       [
         { detected: 'acme/backend', rels: ['core/auth/x.py'] },
+        { detected: 'secretco/private-lib', rels: ['src/lib.py'] },
+        { detected: 'acme/backend', rels: ['core/commit.py'] },
         { detected: 'acme/web', rels: ['package.json'] },
       ],
     );
@@ -543,10 +563,7 @@ describe('editing a file in another repo', () => {
       assert.deepEqual(api.requests.at(-1).body.arguments, { mode: 'start', repo: 'acme/backend', files: ['products/billing/y.py'], limit: 6, scope: `me+${TEAM_A}` });
       const text2 = contextOf(second.stdout);
       assert.ok(text2.includes('[fb2]') && !text2.includes('[rb]'));
-      // Verified edited paths are recorded in advisory session state, never auto-attached to saves.
-      const st = loadState(env, start.session_id);
-      assert.ok(st.edited.has('acme/backend|core/auth/x.py'));
-      assert.ok(st.edited.has('acme/backend|products/billing/y.py'));
+      // File-edit recall remains strictly advisory; recent edits are never auto-attached to saves.
       const saveRes = await runHook(
         'save',
         { ...start, hook_event_name: 'PreToolUse', tool_name: 'mcp__plugin_constella_constella__memory_add', tool_input: { kind: 'rule', text: 'Always check billing webhooks.' } },

@@ -75,7 +75,7 @@ How to write it:
 
 Example:
 
-`memory_add(kind="decision", id="db-migrations-alembic", subject="Backend database migrations", text="Table changes go through Alembic migrations, never startup code, because startup changes ran twice on two servers and broke a deploy.", places=[{"repo": "acme/api", "path": "db/", "function_name": "run_migrations"}], to="me")`
+`memory_add(kind="decision", id="db-migrations-alembic", subject="Backend database migrations", text="Table changes go through Alembic migrations, never startup code, because startup changes ran twice on two servers and broke a deploy.", places=[{"repo": "acme/api", "path": "db/"}], to="me")`
 
 ## 4. What not to save
 

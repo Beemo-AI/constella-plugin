@@ -89,11 +89,16 @@ function sameTurn(a, b) {
   return a.role === b.role && a.text === b.text && Boolean(a.attachments) === Boolean(b.attachments);
 }
 
-/** Extract edited file paths strictly from Codex edit tool-call INPUT records (never tool outputs or commands). */
+/** Extract edited file paths strictly from Codex edit tool-call INPUT / completed FileChange records (never tool outputs or commands). */
 function codexEditPaths(row, id) {
   const p = row?.payload;
   if (!p || typeof p !== 'object') return [];
   if (p.thread_id !== undefined && p.thread_id !== id) throw new Error(unavailable);
+  const addPath = (out, raw) => {
+    if (typeof raw === 'string' && raw.trim() && !out.includes(raw.trim()) && out.length < MAX_RAW_EDITS_PER_EVENT) {
+      out.push(raw.trim());
+    }
+  };
   if (row.type === 'response_item') {
     if (p.type === 'function_call' && p.name === 'apply_patch') {
       let args = p.arguments;
@@ -114,15 +119,33 @@ function codexEditPaths(row, id) {
   }
   if (row.type === 'event_msg') {
     if (p.type === 'patch_apply_begin' && p.changes && typeof p.changes === 'object' && !Array.isArray(p.changes)) {
-      return Object.keys(p.changes)
-        .filter((k) => typeof k === 'string' && k.trim())
-        .slice(0, MAX_RAW_EDITS_PER_EVENT);
+      const out = [];
+      for (const [k, v] of Object.entries(p.changes)) {
+        addPath(out, k);
+        if (v && typeof v === 'object') addPath(out, v.move_path);
+      }
+      return out;
     }
-    if (p.type === 'item_completed' && p.item?.type === 'FileChange' && Array.isArray(p.item.changes)) {
-      return p.item.changes
-        .map((c) => (c && typeof c.path === 'string' ? c.path.trim() : ''))
-        .filter(Boolean)
-        .slice(0, MAX_RAW_EDITS_PER_EVENT);
+    if (p.type === 'item_completed' && p.item?.type === 'FileChange') {
+      // Only completed FileChange items represent applied edits (skip declined/failed).
+      if (p.item.status !== undefined && p.item.status !== 'completed') return [];
+      const changes = p.item.changes;
+      const out = [];
+      if (Array.isArray(changes)) {
+        for (const c of changes) {
+          if (c && typeof c === 'object') {
+            addPath(out, c.path);
+            addPath(out, c.move_path);
+          }
+        }
+      } else if (changes && typeof changes === 'object') {
+        // Real Codex 0.179+ FileChange events store `changes` as a map keyed by absolute file path.
+        for (const [k, v] of Object.entries(changes)) {
+          addPath(out, k);
+          if (v && typeof v === 'object') addPath(out, v.move_path);
+        }
+      }
+      return out;
     }
   }
   return [];
@@ -151,10 +174,14 @@ async function* visibleTurns(lines, agent, id) {
       if (typeof row.payload.cwd === 'string' && path.isAbsolute(row.payload.cwd)) sessionCwd = row.payload.cwd;
       continue;
     }
+    if (row.type === 'turn_context') {
+      if (typeof row.payload?.cwd === 'string' && path.isAbsolute(row.payload.cwd)) sessionCwd = row.payload.cwd;
+      continue;
+    }
     if (row.type === 'response_item') {
       if (!mode) continue;
       const edits = codexEditPaths(row, id);
-      if (edits.length) yield { role: 'assistant', text: '', edits, cwd: sessionCwd, editsOnly: true };
+      if (edits.length) yield { role: 'assistant', text: '', edits: edits.map((p) => ({ path: p, toolUseId: '' })), cwd: sessionCwd, editsOnly: true };
       continue;
     }
     if (row.type !== 'event_msg') continue;
@@ -163,7 +190,7 @@ async function* visibleTurns(lines, agent, id) {
     const eventEdits = codexEditPaths(row, id);
     if (eventEdits.length) {
       if (!mode) throw new Error(unavailable);
-      yield { role: 'assistant', text: '', edits: eventEdits, cwd: sessionCwd, editsOnly: true };
+      yield { role: 'assistant', text: '', edits: eventEdits.map((p) => ({ path: p, toolUseId: '' })), cwd: sessionCwd, editsOnly: true };
       continue;
     }
     const turn = codexTurn(msg);
@@ -215,7 +242,12 @@ function claudeTurn(row) {
   if (row.type === 'user' && row.message?.role !== 'user') throw new Error(unavailable);
   if (!['user', 'assistant'].includes(row.type) || row.message?.role !== row.type) return null;
   const parts = row.message.content;
-  if (row.type === 'user' && Array.isArray(parts) && parts.length && parts.every(p => p?.type === 'tool_result')) return null;
+  if (row.type === 'user' && Array.isArray(parts) && parts.length && parts.every(p => p?.type === 'tool_result')) {
+    const rejectedToolUseIds = parts
+      .filter((p) => p?.is_error && typeof p.tool_use_id === 'string' && p.tool_use_id.trim())
+      .map((p) => p.tool_use_id.trim());
+    return rejectedToolUseIds.length ? { role: 'system', text: '', rejectedToolUseIds, rejectedOnly: true } : null;
+  }
   if (row.type === 'user' && Array.isArray(parts) && parts.length && parts.every(p => p?.type === 'image')) {
     return { role: 'user', text: '', attachments: true };
   }
@@ -223,8 +255,9 @@ function claudeTurn(row) {
   if (row.type === 'assistant' && Array.isArray(parts)) {
     for (const part of parts) {
       if (part?.type === 'tool_use' && typeof part.name === 'string' && part.input && typeof part.input === 'object') {
+        const toolUseId = typeof part.id === 'string' ? part.id.trim() : '';
         for (const p of editedFilesFromToolCall(part.name, part.input, { max: MAX_RAW_EDITS_PER_EVENT })) {
-          if (!edits.includes(p)) edits.push(p);
+          edits.push({ path: p, toolUseId });
         }
       }
     }
@@ -241,11 +274,14 @@ function claudeTurn(row) {
 
 /**
  * Resolve verified edited repo-relative paths per turn for the authorized prefix.
- * Keeps paths only when they resolve cleanly inside one verified git repo (and match `--repo` when supplied).
- * Drops absolute paths outside repos, traversal, `.git/`, credentials, multi-repo ambiguous turns, and guesses.
- * Caps each turn to at most 50 unique paths and total snapshot path chars to 50,000.
+ * Attaches per-turn locations only when `--repo` was confirmed (`allowedRepos.length > 0`) and paths
+ * resolve cleanly inside one confirmed git repo. Drops rejected edits, outside paths, traversal,
+ * `.git/`, credentials, multi-repo ambiguous turns, and guesses. Caps at 50 paths/turn and 50,000 total chars.
  */
-async function resolveTurnLocations(prefix, allowedRepos, env) {
+async function resolveTurnLocations(prefix, allowedRepos, env, rejectedToolUseIds = new Set()) {
+  if (!allowedRepos.length) {
+    return prefix.map((turn) => ({ role: turn.role, text: turn.text }));
+  }
   const out = [];
   let totalPathChars = 0;
   for (const turn of prefix) {
@@ -259,9 +295,11 @@ async function resolveTurnLocations(prefix, allowedRepos, env) {
       const key = typeof batch.cwd === 'string' ? batch.cwd : '';
       if (!byCwd.has(key)) byCwd.set(key, []);
       const bucket = byCwd.get(key);
-      for (const rawPath of batch.paths || []) {
-        if (typeof rawPath === 'string' && rawPath.trim() && !bucket.includes(rawPath.trim()) && bucket.length < MAX_RAW_EDITS_PER_EVENT) {
-          bucket.push(rawPath.trim());
+      for (const item of batch.items || []) {
+        if (!item || (item.toolUseId && rejectedToolUseIds.has(item.toolUseId))) continue;
+        const rawPath = typeof item.path === 'string' ? item.path.trim() : '';
+        if (rawPath && !bucket.includes(rawPath) && bucket.length < MAX_RAW_EDITS_PER_EVENT) {
+          bucket.push(rawPath);
         }
       }
     }
@@ -275,7 +313,7 @@ async function resolveTurnLocations(prefix, allowedRepos, env) {
         const repo = (repoConfig && repoConfig.repo) || group.detected;
         allVerifiedRepos.add(repo || group.top);
         if (!isValidRepoSlug(repo)) continue;
-        if (allowedRepos.length > 0 && !allowedRepos.includes(repo)) continue;
+        if (!allowedRepos.includes(repo)) continue;
         for (const rel of group.rels) {
           const safe = normalizeSafeRelPath(rel);
           if (!safe || isSensitiveRelPath(safe)) continue;
@@ -314,23 +352,28 @@ async function readSnapshot({ file, id, agent }, env, allowedRepos = []) {
   const input = fs.createReadStream(file, { flags: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) });
   const lines = readline.createInterface({ input, crlfDelay: Infinity });
   const turns = [];
+  const rejectedToolUseIds = new Set();
   const oversized = 'Snapshot too large. Save a shorter handoff instead.';
   let end = -1, chars = 0, tooLarge = false;
   let pendingEdits = [];
   let exchangeStart = 0;
-  const flushPendingToPreviousAssistant = () => {
-    if (!pendingEdits.length) return;
-    const lastIdx = turns.length - 1;
-    if (lastIdx >= exchangeStart && turns[lastIdx]?.role === 'assistant') {
-      turns[lastIdx].editBatches.push(...pendingEdits);
-    }
-    pendingEdits = [];
-  };
   try {
     for await (const turn of visibleTurns(lines, agent, id)) {
+      if (turn.rejectedOnly) {
+        for (const tid of turn.rejectedToolUseIds || []) rejectedToolUseIds.add(tid);
+        continue;
+      }
       if (turn.editsOnly) {
         if (!tooLarge && Array.isArray(turn.edits) && turn.edits.length) {
-          pendingEdits.push({ paths: turn.edits, cwd: turn.cwd || '' });
+          const batch = { items: turn.edits, cwd: turn.cwd || '' };
+          const lastIdx = turns.length - 1;
+          // Prefer the preceding assistant text in this exchange (Claude writes text -> tool_use -> next text);
+          // buffer for the next assistant text only when no assistant text has appeared yet in this exchange.
+          if (lastIdx >= exchangeStart && turns[lastIdx]?.role === 'assistant') {
+            turns[lastIdx].editBatches.push(batch);
+          } else {
+            pendingEdits.push(batch);
+          }
         }
         continue;
       }
@@ -338,12 +381,12 @@ async function readSnapshot({ file, id, agent }, env, allowedRepos = []) {
       if (turn.role === 'user') {
         if (!turn.attachments && invocation(text, agent)) {
           if (tooLarge) return fail(oversized);
-          flushPendingToPreviousAssistant();
+          pendingEdits = [];
           end = turns.length;
           exchangeStart = turns.length;
           continue;
         }
-        flushPendingToPreviousAssistant();
+        pendingEdits = [];
         // Host wrappers and image-only messages also supersede prior consent.
         end = -1;
         exchangeStart = turns.length;
@@ -364,7 +407,7 @@ async function readSnapshot({ file, id, agent }, env, allowedRepos = []) {
           pendingEdits = [];
         }
         if (Array.isArray(turn.edits) && turn.edits.length) {
-          entry.editBatches.push({ paths: turn.edits, cwd: turn.cwd || '' });
+          entry.editBatches.push({ items: turn.edits, cwd: turn.cwd || '' });
         }
       } else {
         exchangeStart = turns.length + 1;
@@ -381,7 +424,7 @@ async function readSnapshot({ file, id, agent }, env, allowedRepos = []) {
   if (prefix.some(t => SECRET.test(t.text) || scrub(t.text, env) !== t.text)) {
     return fail('Possible credentials in this conversation. Nothing uploaded. Save a sanitized handoff instead.');
   }
-  const enriched = await resolveTurnLocations(prefix, allowedRepos, env);
+  const enriched = await resolveTurnLocations(prefix, allowedRepos, env, rejectedToolUseIds);
   return { ok: true, turns: enriched };
 }
 
