@@ -4,13 +4,20 @@
 // the one `constella setup` saved) it prints the Authorization header, so there is no browser sign-in. With
 // no key it prints {} and Claude Code signs in through the browser as before. The key goes nowhere but
 // stdout, and only when the server Claude Code is about to call is the one the key belongs to.
+// In a cloud session it also asks for the tool list that has the canvas tools: there Claude enters a canvas by itself,
+// while on a computer the Constella app puts it on one.
 
 import { apiBase, apiKey } from './lib/api.mjs';
+import { cloudSessionId } from './lib/cloud-session.mjs';
 import { sameServer } from './lib/credentials.mjs';
 
 process.emitWarning = () => {};
 
 function headers(env) {
+  return { ...(cloudSessionId(env) ? { 'X-Constella-Tools': 'coding-cloud' } : {}), ...signIn(env) };
+}
+
+function signIn(env) {
   const key = apiKey(env);
   if (!key) return {};
   const server = String(env.CLAUDE_CODE_MCP_SERVER_URL || '').trim();
