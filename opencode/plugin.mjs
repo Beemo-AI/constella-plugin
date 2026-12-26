@@ -566,7 +566,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           type: 'object',
           properties: {
             text: { type: 'string', description: 'The clear, self-contained memory to save.' },
-            subject: { type: 'string', description: 'Short stable subject that groups related memories (e.g. "Constella memory grouping").' },
+            subject: { type: 'string', description: 'The ONE thing this memory is about, by its own name with zero qualifiers: "Osprey", never "Osprey Payments".' },
             title: { type: 'string', description: 'Short descriptive title.' },
             kind: {
               type: 'string',

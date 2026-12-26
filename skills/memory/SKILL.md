@@ -63,7 +63,7 @@ If a save comes back asking where the memory applies, save it again with `places
 How to write it:
 
 - One fact per memory. Record the decision with its documented reason when available. Keep an unconfirmed suggestion in the personal handoff under Open questions.
-- `subject`: pass a short stable subject name so related facts share one entry (for example, `subject="Constella memory grouping"` can hold one rule for `core/new_brain/commit.py` and an extraction rule for `core/new_brain/extract.py`).
+- `subject`: the ONE thing this memory is about, by its own name with zero qualifiers: `"Osprey"`, never `"Osprey Payments"` or `"Osprey Payments Languages"`. To check, turn the name around with "of": "Osprey Payments" is the payments of Osprey, so the subject is `"Osprey"`. Everything about Osprey then sits on one entry. When a memory is about several things, name the main one and write the names of the others in `text`: Constella puts it on their entries too.
 - `kind`: one of `rule`, `decision`, `lesson`, `fact`, `todo`, `question`.
 - `places`: always say where it applies, using the narrowest locations supported by what the memory actually says — never assign a repo or file by current tab, working directory, or recent edit alone.
   - True in one repo/folder/file/function: `[{"repo": "owner/name", "path": "core/new_brain/commit.py", "function_name": "commit_proposal"}]`. Always pair `path` and `function_name` with `repo`; omit `path` or `function_name` when the rule applies more broadly.
@@ -75,7 +75,7 @@ How to write it:
 
 Example:
 
-`memory_add(kind="decision", id="db-migrations-alembic", subject="Backend database migrations", text="Table changes go through Alembic migrations, never startup code, because startup changes ran twice on two servers and broke a deploy.", places=[{"repo": "acme/api", "path": "db/"}], to="me")`
+`memory_add(kind="decision", id="db-migrations-alembic", subject="Database migrations", text="Table changes go through Alembic migrations, never startup code, because startup changes ran twice on two servers and broke a deploy.", places=[{"repo": "acme/api", "path": "db/"}], to="me")`
 
 ## 4. What not to save
 
