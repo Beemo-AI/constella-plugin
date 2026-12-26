@@ -81,6 +81,11 @@ export function clientName(value, fallback = 'agents') {
   return clean || fallback;
 }
 
+/** The sign-in header, or none without a key: then the request goes out bare, for a proxy that adds the key itself. */
+function signIn(key) {
+  return key ? { authorization: `Bearer ${key}` } : {};
+}
+
 /**
  * Call one Constella tool. Never throws.
  * Inputs: base URL, key, client name, tool name, its arguments, and a time limit in ms.
@@ -99,7 +104,7 @@ export async function callTool({ base, key, client, name, args, timeoutMs = 1000
       method: 'POST',
       redirect: 'error',
       headers: {
-        authorization: `Bearer ${key}`,
+        ...signIn(key),
         'content-type': 'application/json',
         accept: 'application/json',
         'x-constella-client': clientName(client),
@@ -143,7 +148,7 @@ export async function callMe({ base, key, client = 'agents', method = 'GET', pat
   try {
     const suffix = path ? (path.startsWith('/') ? path : `/${path}`) : '';
     const headers = {
-      authorization: `Bearer ${key}`,
+      ...signIn(key),
       accept: 'application/json',
       'x-constella-client': clientName(client),
       'user-agent': `constella-agent-plugin/${VERSION}`,

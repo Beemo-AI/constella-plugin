@@ -1,5 +1,5 @@
 {
-  "description": "Constella memory: load this repo's handoff, rules and decisions at session start, show what is pinned to a folder before its first edit, and keep decisions through compaction.",
+  "description": "Constella memory: load this repo's handoff, rules and decisions at session start, show what is pinned to a folder before its first edit, and keep decisions through compaction. In a Claude Code cloud session: tell Constella the session is there and, once you press Sync, send its conversation.",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,15 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/constella-hook.mjs\" start",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/cloud-hook.mjs\"",
             "timeout": 5
           }
         ]
@@ -29,6 +38,16 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/constella-hook.mjs\" save",
+            "timeout": 2
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*[Cc]onstella.*__canvas_(enter|create|add)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/cloud-hook.mjs\"",
             "timeout": 2
           }
         ]
@@ -65,6 +84,15 @@
             "timeout": 2
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/cloud-hook.mjs\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PreCompact": [
@@ -74,6 +102,50 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/constella-hook.mjs\" compact",
             "timeout": 3
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/cloud-hook.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/cloud-hook.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/cloud-hook.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/cloud-hook.mjs\"",
+            "timeout": 5
           }
         ]
       }

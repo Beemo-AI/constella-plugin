@@ -15,6 +15,7 @@
 // and nothing is written to stderr. The key is sent only in the Authorization header to the Constella API.
 // What leaves the machine: the repo name and the repo-relative paths of files being edited. Never file
 // contents, the branch, or the transcript. The branch is only used locally, inside the text shown to the AI.
+// A cloud session's conversation has a hook of its own: cloud-hook.mjs.
 
 import { createHash } from 'node:crypto';
 import path from 'node:path';
