@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { parseArgs } from 'node:util';
-import { apiBase, apiKey, callMe, DEFAULT_API } from './api.mjs';
+import { apiCredentials, callMe, DEFAULT_API } from './api.mjs';
 import { sameServer } from './credentials.mjs';
 import { scrub } from './debug.mjs';
 import { editedFilesFromToolCall } from './input.mjs';
@@ -440,7 +440,7 @@ export async function runSnapshot(command, argv, env = process.env) {
   } catch {
     return fail('Invalid arguments. Use generate-memory [--repo owner/name] or share-memory --id EPISODE --team TEAM [--revoke].');
   }
-  const key = apiKey(env), base = apiBase(env);
+  const { key, base } = apiCredentials(env);
   if (!key.startsWith('csk_')) return fail('Use a personal Constella key. Run constella setup first.');
   const url = new URL(base);
   if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||

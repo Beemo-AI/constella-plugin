@@ -8,8 +8,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// Addresses of the one production server. A key saved for one of them is good for the others.
-const PRODUCTION_HOSTS = new Set(['api.constella.app', 'fastfind.app', 'www.fastfind.app']);
+import { sameServer } from '../../opencode/servers.mjs';
+
+export { sameServer };
 
 /** The folder setup keeps its files in: CONSTELLA_HOME, else ~/.constella. */
 export function homeDir(env = process.env) {
@@ -18,21 +19,6 @@ export function homeDir(env = process.env) {
 
 export function credentialsFile(env = process.env) {
   return path.join(homeDir(env), 'credentials.json');
-}
-
-function hostOf(url) {
-  try {
-    return new URL(String(url)).host.toLowerCase();
-  } catch {
-    return '';
-  }
-}
-
-/** True when two base URLs are the same server (same host, or both production addresses). */
-export function sameServer(a, b) {
-  const [x, y] = [hostOf(a), hostOf(b)];
-  if (!x || !y) return false;
-  return x === y || (PRODUCTION_HOSTS.has(x) && PRODUCTION_HOSTS.has(y));
 }
 
 /** The saved credentials, or null when there are none or the file is unreadable. Never throws. */
@@ -56,7 +42,7 @@ export function readCredentials(env = process.env) {
 export function savedFor(wantedBase, env = process.env) {
   const saved = readCredentials(env);
   if (!saved) return null;
-  if (wantedBase && !sameServer(wantedBase, saved.api_url)) return null;
+  if (!sameServer(wantedBase || saved.api_url, saved.api_url)) return null;
   return saved;
 }
 

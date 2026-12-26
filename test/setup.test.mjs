@@ -7,10 +7,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 
-import { CLI, FAKE_KEY, ROOT, cleanEnv, fakeApi, makeRepo, removeDir, run, runHook, tempDir } from './helpers.mjs';
+import { CLI, FAKE_KEY, ROOT, cleanEnv, fakeApi, fakeApiEnv, makeRepo, removeDir, run, runHook, tempDir } from './helpers.mjs';
 import { apiBase, apiKey } from '../scripts/lib/api.mjs';
 import { readCredentials, sameServer, savedFor, writeCredentials } from '../scripts/lib/credentials.mjs';
-import { WEB_APP_URL, page, terminalApp } from '../scripts/lib/signin.mjs';
+import { WEB_APP_URL, page, readSignIn, runSignIn, terminalApp } from '../scripts/lib/signin.mjs';
+import { findSavedKey } from '../scripts/lib/setup.mjs';
 import { withClaudeAutoUpdate, withCodexServer } from '../scripts/lib/tools.mjs';
 
 const HEADERS = path.join(ROOT, 'scripts', 'mcp-headers.mjs');
@@ -99,6 +100,27 @@ function stopHelper(home) {
 }
 
 describe('the saved key', () => {
+  test('a bare URL override cannot move a key, even to a different local port', async (t) => {
+    const box = sandbox();
+    const api = await fakeApi();
+    t.after(async () => { await api.close(); removeDir(box.dir); });
+    for (const source of [{ CONSTELLA_API_KEY: FAKE_KEY }, { CLAUDE_PLUGIN_OPTION_API_KEY: FAKE_KEY }]) {
+      assert.equal(apiKey(box.env(source)), FAKE_KEY);
+      for (const url of [api.url, 'http://api.constella.app', 'https://api.constella.app:1234',
+        'https://api.constella.app.other.example', 'https://user@api.constella.app', 'not-a-url']) {
+        assert.equal(apiKey(box.env({ ...source, CONSTELLA_API_URL: url })), '');
+      }
+      const env = box.env({ ...source, CONSTELLA_API_URL: api.url });
+      const cli = await run(CLI, ['recall', '--repo', 'a/b'], { env });
+      assert.equal(cli.code, 2);
+      await runHook('start', { session_id: 's1', cwd: box.dir, hook_event_name: 'SessionStart' }, env);
+      assert.equal(api.requests.length, 0);
+    }
+    writeCredentials({ api_key: FAKE_KEY, api_url: api.url }, box.env());
+    assert.equal(apiKey(box.env({ CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: 'other-key' })), '');
+    assert.equal(apiKey(box.env({ CONSTELLA_API_URL: 'https://api.constella.app', CONSTELLA_API_KEY: FAKE_KEY })), '');
+  });
+
   test('is written for this user only, and read back', () => {
     const box = sandbox();
     try {
@@ -166,6 +188,32 @@ describe('the saved key', () => {
 });
 
 describe("the header helper for Claude Code's MCP server", () => {
+  test('the server override cannot grant itself a saved, plugin or shell key', async (t) => {
+    const box = sandbox();
+    t.after(() => removeDir(box.dir));
+    writeCredentials({ api_key: FAKE_KEY, api_url: 'https://api.constella.app' }, box.env());
+    for (const keySource of [{}, { CLAUDE_PLUGIN_OPTION_API_KEY: 'option-key' }, { CONSTELLA_API_KEY: 'shell-key' }]) {
+      for (const url of ['https://different.example/mcp', 'http://api.constella.app/mcp', 'https://api.constella.app:8443/mcp']) {
+        const env = box.env({ ...keySource, CONSTELLA_MCP_URL: url, CLAUDE_CODE_MCP_SERVER_URL: url });
+        const res = await run(HEADERS, [], { env });
+        assert.deepEqual(JSON.parse(res.stdout), {});
+        const both = await run(HEADERS, [], { env: { ...env, CONSTELLA_API_URL: url } });
+        assert.deepEqual(JSON.parse(both.stdout), {});
+      }
+    }
+  });
+
+  test('requires a known destination and preserves legitimate saved servers and aliases', async (t) => {
+    const box = sandbox();
+    t.after(() => removeDir(box.dir));
+    const headers = async (extra) => JSON.parse((await run(HEADERS, [], { env: box.env(extra) })).stdout);
+    writeCredentials({ api_key: FAKE_KEY, api_url: 'https://dev.example:444' }, box.env());
+    assert.deepEqual(await headers({}), {});
+    assert.deepEqual(await headers({ CONSTELLA_MCP_URL: 'https://different.example/mcp' }), {});
+    assert.deepEqual(await headers({ CLAUDE_CODE_MCP_SERVER_URL: 'https://dev.example:444/mcp' }), { Authorization: `Bearer ${FAKE_KEY}` });
+    assert.deepEqual(await headers({ CONSTELLA_API_KEY: 'shell-key', CLAUDE_CODE_MCP_SERVER_URL: 'https://fastfind.app/mcp' }), { Authorization: 'Bearer shell-key' });
+  });
+
   test('prints {} with no key, so Claude Code signs in through the browser', async () => {
     const box = sandbox();
     try {
@@ -208,6 +256,42 @@ describe('the tool list a session asks for', () => {
 });
 
 describe('constella setup', () => {
+  test('a sign-in cannot mint a key on one server and save it for another', async (t) => {
+    const box = sandbox();
+    const api = await fakeApi();
+    t.after(async () => { await api.close(); removeDir(box.dir); });
+    const env = box.env({ CONSTELLA_MCP_URL: api.url + '/mcp' });
+    await runSignIn(env, { limitMs: 1000 });
+    assert.equal(readSignIn(env).status, 'error');
+    assert.equal(api.requests.length, 0);
+    assert.equal(readCredentials(env), null);
+  });
+
+  test('setup refuses a different API before checking or saving an unbound key', async (t) => {
+    const box = sandbox();
+    const api = await fakeApi();
+    t.after(async () => { await api.close(); removeDir(box.dir); });
+    const env = box.env({ CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: FAKE_KEY });
+    const found = await findSavedKey({ env });
+    assert.equal(api.requests.length, 0);
+    assert.ok(found.error);
+    assert.equal(readCredentials(env), null);
+  });
+
+  test('setup cannot write the key into Codex or Cursor configs for a different server', async (t) => {
+    const box = sandbox({ tools: ['codex'] });
+    const api = await fakeConstella();
+    t.after(async () => { await api.close(); removeDir(box.dir); });
+    const env = box.env({ CONSTELLA_MCP_URL: 'https://different.example/mcp' });
+    writeCredentials({ api_key: FAKE_KEY, api_url: api.url }, env);
+    fs.mkdirSync(box.cursor, { recursive: true });
+    const res = await run(CLI, ['setup', '--only', 'codex,cursor'], { env });
+    assert.equal(res.code, 1);
+    assert.ok(!res.stdout.includes(FAKE_KEY) && !res.stderr.includes(FAKE_KEY));
+    assert.equal(fs.existsSync(path.join(box.codexHome, 'config.toml')), false);
+    assert.equal(fs.existsSync(path.join(box.cursor, 'mcp.json')), false);
+  });
+
   test('signs in once in the browser, saves the key, sets Cursor up, and never prints the key', async () => {
     const box = sandbox();
     const constella = await fakeConstella();
@@ -353,7 +437,7 @@ describe('constella setup', () => {
     const theirs = 'model = "x"\n\n[mcp_servers.other]\nurl = "https://other.example/mcp"\n\n[mcp_servers.constella]\nurl = "https://old.example/mcp"\n\n[mcp_servers.constella.http_headers]\nA = "b"\n\n[projects."/x"]\ntrust_level = "trusted"\n';
     fs.writeFileSync(path.join(box.codexHome, 'config.toml'), theirs, { mode: 0o600 });
     try {
-      const res = await run(CLI, ['setup', '--only', 'claude,codex'], { env: box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY }) });
+      const res = await run(CLI, ['setup', '--only', 'claude,codex'], { env: fakeApiEnv(box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY })) });
       assert.equal(res.code, 0, res.stdout + res.stderr);
       assert.match(res.stdout, /^ok\s+sign-in\s+signed in, using the key in CONSTELLA_API_KEY/m);
       assert.match(res.stdout, /^ok\s+claude\s+plugin installed; its memory tools, skills and hooks use your saved key/m);
@@ -392,7 +476,7 @@ describe('constella setup', () => {
     const constella = await fakeConstella();
     try {
       assert.equal(fs.existsSync(box.codexHome), false);
-      const res = await run(CLI, ['setup', '--only', 'codex'], { env: box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY }) });
+      const res = await run(CLI, ['setup', '--only', 'codex'], { env: fakeApiEnv(box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY })) });
       assert.equal(res.code, 0, res.stdout + res.stderr);
       assert.match(res.stdout, /^ok\s+codex\s+plugin installed; the memory tools use your saved key/m);
       assert.ok(fs.existsSync(path.join(box.codexHome, 'config.toml')));
@@ -409,7 +493,7 @@ describe('constella setup', () => {
     const theirs = 'model = "x"\n';
     fs.writeFileSync(path.join(box.codexHome, 'config.toml'), theirs);
     try {
-      const res = await run(CLI, ['setup', '--only', 'codex'], { env: box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY }) });
+      const res = await run(CLI, ['setup', '--only', 'codex'], { env: fakeApiEnv(box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY })) });
       assert.equal(res.code, 1);
       assert.match(res.stdout, /^FAIL\s+codex\s+plugin installed, but Codex did not accept the new server entry/m);
       assert.equal(fs.readFileSync(path.join(box.codexHome, 'config.toml'), 'utf8'), theirs);
@@ -419,17 +503,23 @@ describe('constella setup', () => {
     }
   });
 
-  test('a key the server refuses is not saved', async () => {
+  test('only an accepted production key is saved on first setup', async (t) => {
     const box = sandbox();
-    const constella = await fakeConstella();
-    try {
-      const res = await run(CLI, ['setup', '--only', 'cursor'], { env: box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: 'csk_wrong' }) });
-      assert.equal(res.code, 1);
-      assert.match(res.stdout, /^FAIL\s+sign-in\s+.*did not accept the key in CONSTELLA_API_KEY/m);
-      assert.equal(readCredentials(box.env()), null);
-    } finally {
-      await constella.close();
-      removeDir(box.dir);
+    t.after(() => removeDir(box.dir));
+    const request = t.mock.method(globalThis, 'fetch', async (_, options) => {
+      const ok = options.headers.authorization === `Bearer ${FAKE_KEY}`;
+      return { ok, status: ok ? 200 : 401 };
+    });
+    const refused = await findSavedKey({ env: box.env({ CONSTELLA_API_KEY: 'csk_wrong' }) });
+    assert.match(refused.error, /did not accept the key in CONSTELLA_API_KEY/);
+    assert.equal(readCredentials(box.env()), null);
+    const found = await findSavedKey({ env: box.env({ CONSTELLA_API_KEY: FAKE_KEY }) });
+    assert.equal(found.key, FAKE_KEY);
+    assert.equal(readCredentials(box.env()).api_url, 'https://api.constella.app');
+    assert.equal(request.mock.callCount(), 2);
+    for (const { arguments: [url, options] } of request.mock.calls) {
+      assert.equal(url, 'https://api.constella.app/platform/v1/me/tools');
+      assert.equal(options.redirect, 'error');
     }
   });
 
@@ -494,7 +584,7 @@ describe('Claude Code auto-update', () => {
     const file = path.join(box.claude, 'settings.json');
     fs.writeFileSync(file, JSON.stringify({ theme: 'dark', extraKnownMarketplaces: { constella: OURS } }, null, 2), { mode: 0o600 });
     try {
-      const env = box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY });
+      const env = fakeApiEnv(box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY }));
       const res = await run(CLI, ['setup', '--only', 'claude'], { env });
       assert.equal(res.code, 0, res.stdout + res.stderr);
       assert.match(res.stdout, /^ok\s+claude\s+plugin installed; its memory tools, skills and hooks use your saved key$/m);
@@ -518,7 +608,7 @@ describe('Claude Code auto-update', () => {
     const theirs = JSON.stringify({ extraKnownMarketplaces: { constella: { ...OURS, autoUpdate: false } } });
     fs.writeFileSync(file, theirs);
     try {
-      const res = await run(CLI, ['setup', '--only', 'claude'], { env: box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY }) });
+      const res = await run(CLI, ['setup', '--only', 'claude'], { env: fakeApiEnv(box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY })) });
       assert.equal(res.code, 0, res.stdout + res.stderr);
       assert.match(res.stdout, /auto-update is off: you turned it off/);
       assert.equal(fs.readFileSync(file, 'utf8'), theirs);
@@ -536,7 +626,7 @@ describe('Claude Code auto-update', () => {
     const broken = '{ "theme": "dark", // a comment\n }';
     fs.writeFileSync(file, broken);
     try {
-      const res = await run(CLI, ['setup', '--only', 'claude'], { env: box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY }) });
+      const res = await run(CLI, ['setup', '--only', 'claude'], { env: fakeApiEnv(box.env({ CONSTELLA_API_URL: constella.url, CONSTELLA_API_KEY: FAKE_KEY })) });
       assert.equal(res.code, 0, res.stdout + res.stderr);
       assert.match(res.stdout, /Only you can do this:\n\s+1\. Claude Code: type \/plugin, open Marketplaces/);
       assert.equal(fs.readFileSync(file, 'utf8'), broken);

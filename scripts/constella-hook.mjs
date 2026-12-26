@@ -22,7 +22,7 @@ import path from 'node:path';
 import { implicitRepo } from '../opencode/relevance.mjs';
 import { fileURLToPath } from 'node:url';
 
-import { apiBase, apiKey, callCodeMap, callTool, resolveRepoScope } from './lib/api.mjs';
+import { apiCredentials, callCodeMap, callTool, resolveRepoScope } from './lib/api.mjs';
 import {
   extractL1Metadata,
   hasSuperagent,
@@ -160,12 +160,11 @@ async function runStart({ env, input, host, started, budget }) {
   recordRepo(env, { top: info.top, repo: resolved.repo });
   saveState(identity.state);
 
-  const key = apiKey(env);
+  const { key, base } = apiCredentials(env);
   if (!key) {
     debugLog(env, { mode: 'start', host, outcome: 'no_key', repo: resolved.repo, ms: Date.now() - started });
     return finish(fallback);
   }
-  const base = apiBase(env);
   let didFallback = deniedCached;
   const startArgs = {
     mode: 'start',
@@ -301,12 +300,11 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact,
   pruneSessions(env);
   saveState(identity.state);
 
-  const key = apiKey(env);
+  const { key, base } = apiCredentials(env);
   if (!key) {
     debugLog(env, { mode: 'start', host, outcome: 'no_key', repo: '', ms: Date.now() - started });
     return finish(fallback);
   }
-  const base = apiBase(env);
   const args = {
     mode: 'start',
     limit: 50,
@@ -360,7 +358,7 @@ function askKey(repo, folder) {
  * read with THAT repo's own box, and a line saying where its saves go.
  */
 async function runFile({ env, input, host, started, budget }) {
-  const key = apiKey(env);
+  const { key, base } = apiCredentials(env);
   if (!key) return finish('');
   const files = editedFiles(input);
   if (!files.length) return finish('');
@@ -373,7 +371,6 @@ async function runFile({ env, input, host, started, budget }) {
 
   const identity = resolveSessionIdentity({ env, input, host });
   const state = identity.state;
-  const base = apiBase(env);
   const parts = [];
   for (const group of groups.slice(0, 2)) {
     const repoConfig = readRepoConfig(group.top);
@@ -532,14 +529,14 @@ async function runStop({ env, input, host, started, budget }) {
   const cwd = input.cwd || process.cwd();
   const info = await detectRepo(cwd, 400);
   if (!info.top || !isCodeMapActive(info.top, env)) return finish('');
-  const key = apiKey(env);
+  const { key, base } = apiCredentials(env);
   if (!key) return finish('');
   const meta = await extractL1Metadata(info.top, env);
   if (!meta) return finish('');
   const repoConfig = readRepoConfig(info.top);
   const resolved = resolveRepoScope({ env, repoConfig, detectedRepo: info.repo });
   await callCodeMap({
-    base: apiBase(env),
+    base,
     key,
     client: 'superagent',
     method: 'POST',

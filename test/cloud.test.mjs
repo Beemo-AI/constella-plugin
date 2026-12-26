@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
-import { FAKE_KEY, ROOT, cleanEnv, deadUrl, fakeApi, makeRepo, removeDir, run, tempDir } from './helpers.mjs';
+import { FAKE_KEY, ROOT, cleanEnv, deadUrl, fakeApi, fakeApiEnv, makeRepo, removeDir, run, tempDir } from './helpers.mjs';
 import { linesFrom } from '../scripts/lib/cloud-lines.mjs';
 import { keepLines, outboxDir, readAnswer, trimOldest, updateSession, waitingFiles } from '../scripts/lib/cloud-outbox.mjs';
 import { runSender } from '../scripts/lib/cloud-sender.mjs';
@@ -44,7 +44,8 @@ function server() {
 
 let store;
 const cloud = (over = {}) =>
-  cleanEnv({
+  fakeApiEnv({
+    CONSTELLA_HOME: path.join(data, 'home'),
     CLAUDE_CODE_REMOTE: 'true',
     CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_01AbCdEfGh23',
     CLAUDE_PLUGIN_DATA: data,
@@ -54,7 +55,7 @@ const cloud = (over = {}) =>
   });
 const event = (hook_event_name, over = {}) => ({ session_id: 'local-1', cwd: repo.dir, hook_event_name, prompt_id: 'p1', ...over });
 const hook = (input, env = cloud()) => run(HOOK, [], { input, env, cwd: repo.dir });
-const dir = () => outboxDir(cloud(), ID);
+const dir = () => outboxDir(cleanEnv({ CLAUDE_PLUGIN_DATA: data }), ID);
 const kept = () => waitingFiles(dir()).map((file) => JSON.parse(fs.readFileSync(file, 'utf8')));
 const flush = () => runSender({ env: cloud(), dir: dir(), sessionId: ID, retryMs: [] });
 const lineCalls = () => api.requests.filter((request) => request.url === LINES);
@@ -200,6 +201,22 @@ describe('when sending goes wrong', () => {
       assert.deepEqual([...store.saved.keys()], ['u']);
       assert.equal(kept().length, 0);
     }));
+
+  // Claude's proxy adds the person's key after the request has left the session, so the plugin never has one.
+  test('without a key it sends no sign-in of its own, and only to Constella', async (t) => {
+    updateSession(dir(), { run: 'r' });
+    keepLines(dir(), [{ key: 'u', kind: 'user', turn: 'u', text: 'One' }], 'r');
+    const sent = [];
+    t.mock.method(globalThis, 'fetch', async (url, { headers, body }) => {
+      sent.push({ url: String(url), signIn: Object.keys(headers).filter((name) => name.toLowerCase() === 'authorization') });
+      const lines = JSON.parse(body).lines || [];
+      return new Response(JSON.stringify({ state: 'synced', saved: lines.map((line) => line.key), waiting: [] }));
+    });
+    const env = cloud({ CONSTELLA_API_KEY: undefined, CONSTELLA_API_URL: 'https://elsewhere.example' });
+    assert.equal(await runSender({ env, dir: dir(), sessionId: ID, retryMs: [] }), 'done');
+    assert.deepEqual(sent, [REPORT, LINES].map((route) => ({ url: `https://api.constella.app${route}`, signIn: [] })));
+    assert.equal(kept().length, 0);
+  });
 
   test('a slow server costs a turn about a second at most', async () => {
     state = 'synced';

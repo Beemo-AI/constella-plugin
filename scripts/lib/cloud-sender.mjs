@@ -4,7 +4,7 @@
 
 import fs from 'node:fs';
 
-import { apiBase, apiKey, callMe } from './api.mjs';
+import { apiCredentials, callMe, DEFAULT_API } from './api.mjs';
 import { debugLog } from './debug.mjs';
 import {
   forget, forgetAll, keepLock, readAnswer, readSession, releaseLock, takeLock, updateAnswer, waitingFiles,
@@ -16,11 +16,20 @@ export const RETRY_MS = [2000, 5000, 15000, 30000, 60000, 60000];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** One request about the session. The only place that decides how the plugin signs in from the cloud. */
+/**
+ * How the plugin signs in from the cloud. The person's key is a network secret of their cloud environment: Claude's
+ * proxy adds it to a request after the request has left the session, so this program never sees one. A request
+ * without a key goes to Constella's own address only: no setting can point the conversation anywhere else.
+ */
+function cloudCredentials(env) {
+  const known = apiCredentials(env);
+  return known.key ? known : { base: DEFAULT_API, key: '' };
+}
+
+/** One request about the session. */
 function ask({ env, sessionId, suffix = '', body }) {
   return callMe({
-    base: apiBase(env),
-    key: apiKey(env),
+    ...cloudCredentials(env),
     client: 'claude-code',
     method: 'POST',
     path: `/claude-sessions/${sessionId}${suffix}`,

@@ -577,6 +577,27 @@ test('resolveConfig falls back to env vars and TranscriptManager + formatStartBl
   assert.equal(typeof TranscriptManager, 'function');
 });
 
+test('OpenCode cannot redirect a personal or session key by changing the API URL', () => {
+  const apiUrl = 'https://different.example';
+  for (const key of ['CONSTELLA_API_KEY', 'CONSTELLA_SESSION_TOKEN', 'CONSTELLA_TOKEN']) {
+    assert.equal(resolveConfig({ apiUrl }, { [key]: 'test-key' }).token, '');
+    assert.equal(resolveConfig({ apiUrl, token: 'test-key' }, { [key]: 'test-key' }).token, '');
+    assert.equal(resolveConfig({}, { [key]: 'test-key', CONSTELLA_API_URL: apiUrl }).token, '');
+  }
+  assert.equal(resolveConfig({ token: 'test-key' }, { CONSTELLA_API_URL: apiUrl }).token, '');
+  assert.equal(resolveConfig({ apiUrl: 'https://fastfind.app' }, { CONSTELLA_API_KEY: 'test-key' }).token, 'test-key');
+});
+
+test('OpenCode does not combine a factory token with a project server or vice versa', async () => {
+  const server = { apiUrl: 'https://different.example' };
+  const token = { token: 'test-key' };
+  for (const [options, project] of [[token, server], [server, token]]) {
+    const handle = await createConstellaPlugin(options).setup({ options: { ...project, env: {} } });
+    assert.ok(!handle.config.token || handle.config.apiUrl !== server.apiUrl);
+    await handle.dispose();
+  }
+});
+
 test('resolveConfig reads ~/.constella/credentials.json in personal mode only and respects same-server guard', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'constella-oc-cred-'));
   try {
@@ -591,10 +612,14 @@ test('resolveConfig reads ~/.constella/credentials.json in personal mode only an
     // Different server -> saved key is NEVER handed out.
     const otherSrv = resolveConfig({ apiUrl: 'http://127.0.0.1:9999' }, env);
     assert.equal(otherSrv.token, '');
+    assert.equal(resolveConfig({ apiUrl: 'https://different.example', token: cfg.token }, env).token, '');
 
     // Platform mode (`userId` set) -> never sends personal `csk_` key to `/users/{uid}`.
     const plat = resolveConfig({ userId: 'user_alice' }, env);
     assert.equal(plat.token, '');
+    assert.equal(resolveConfig({ userId: 'user_alice', token: cfg.token }, env).token, '');
+    assert.equal(resolveConfig({ userId: 'user_alice' }, { ...env, CONSTELLA_API_KEY: cfg.token }).token, '');
+    assert.equal(resolveConfig({ userId: 'user_alice', token: 'cps_workspace' }, env).token, 'cps_workspace');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

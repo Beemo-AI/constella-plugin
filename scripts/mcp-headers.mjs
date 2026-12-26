@@ -7,7 +7,7 @@
 // In a cloud session it also asks for the tool list that has the canvas tools: there Claude enters a canvas by itself,
 // while on a computer the Constella app puts it on one.
 
-import { apiBase, apiKey } from './lib/api.mjs';
+import { apiCredentials } from './lib/api.mjs';
 import { cloudSessionId } from './lib/cloud-session.mjs';
 import { sameServer } from './lib/credentials.mjs';
 
@@ -18,11 +18,10 @@ function headers(env) {
 }
 
 function signIn(env) {
-  const key = apiKey(env);
+  const { base, key } = apiCredentials(env);
   if (!key) return {};
   const server = String(env.CLAUDE_CODE_MCP_SERVER_URL || '').trim();
-  const wanted = String(env.CONSTELLA_MCP_URL || '').trim() || apiBase(env);
-  if (server && !sameServer(server, wanted)) return {};
+  if (!sameServer(server, base)) return {};
   return { Authorization: `Bearer ${key}` };
 }
 

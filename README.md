@@ -180,6 +180,8 @@ The turns before you pressed Sync are kept in the session's own machine, so they
 
 A session on your own computer sends none of this, and neither does any other AI tool.
 
+To sign a cloud session in, save your key once as a network secret of the cloud environment your sessions use: at claude.ai/code, edit the environment, open **Network secrets**, press **Add secret**, and put `api.constella.app` under **Allowed websites** and your key as the header's **Value**. Claude's proxy adds the key to a request after it has left the session, so neither Claude nor the plugin ever sees it, and the secret also lets the session reach Constella. Without it nothing arrives in Constella, and the conversation waits in the session's machine.
+
 ## Save a conversation manually
 
 In an active Claude Code session, run `/constella:generate-memory`. In Codex, invoke `$constella:generate-memory` or select the generate-memory skill as a standalone request. The command sends earlier visible user and assistant text from the current local transcript as a personal snapshot. System messages, hidden reasoning and raw tool calls are excluded. Any code or sensitive information in ordinary chat text can still be included. Common credential patterns stop upload, but detection is incomplete. Avoid saving sensitive conversations.
@@ -211,7 +213,7 @@ Every repo has one memory box: personal, or the team named in its `.constella.js
 
 ## Cloud agents
 
-- **claude.ai and Claude cloud sessions:** add Constella as a connector in claude.ai (URL `https://api.constella.app/mcp`). Cloud sessions use your claude.ai connectors.
+- **claude.ai and Claude cloud sessions:** add Constella as a connector in claude.ai (URL `https://api.constella.app/mcp`). A session started with `claude --cloud` may not get your claude.ai connectors; the network secret [above](#claude-code-sessions-in-the-cloud) signs it in.
 - **Anything with a shell** (CI, Codex cloud, Cursor Cloud Agents, other hosted agents): give it one secret, `CONSTELLA_API_KEY`, and run the tiny CLI. It talks HTTPS, needs no install, and prints JSON:
 
 ```sh
@@ -223,7 +225,9 @@ node scripts/constella.mjs add --kind decision --id auth-refresh \
 node scripts/constella.mjs handoff --text "Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ..."
 ```
 
-`--repo owner/name` overrides the repo found by git. `--client <name>` names the tool (default `agents`). `CONSTELLA_API_URL` points it at another server.
+`--repo owner/name` overrides the repo found by git. `--client <name>` names the tool (default `agents`).
+
+Keys entered by hand are for Constella's production servers. To use a different server, unset `CONSTELLA_API_KEY`, set `CONSTELLA_API_URL` and run `constella setup` to sign in there. If you set `CONSTELLA_MCP_URL`, use the same server and port.
 
 Per-session handoff ids look like `handoff:agents:<24-hex>` when `--session-id` is given (or a fresh opaque `handoff:agents:task_<24-hex>` handle without one), so parallel sessions on the same branch never overwrite each other. Every memory `id` may use only letters, digits and `. _ : @ -` (at most 128 characters).
 
