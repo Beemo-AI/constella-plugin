@@ -164,6 +164,22 @@ The AI also sends the memories it chooses to save, with `memory_add`.
 
 The startup and file hooks do not upload the transcript. The key goes only in the Authorization header.
 
+### Claude Code sessions in the cloud
+
+A Claude Code session that runs in the cloud (started at claude.ai/code or with `claude --cloud`) and works in a git repo is listed in Constella. For the list, the plugin sends:
+
+- the session's id, its name if it has one, the repo name and the branch
+
+Nothing of the conversation leaves the session until you press **Sync to Library** on it in Constella, or put it on a canvas. From then on the plugin sends:
+
+- your messages, with their pictures (up to 5 MB each)
+- each tool Claude used, with its input and its result (the first 100,000 characters)
+- Claude's reply at the end of each turn, and whether the turn was stopped or failed
+
+The turns before you pressed Sync are kept in the session's own machine, so they are sent too. They are deleted there once Constella has saved them, or when you remove the session or turn the connection off. Common key and password patterns are blanked out before a line is written, but a pattern can miss one. Claude's thinking and the steps inside helper agents are never sent.
+
+A session on your own computer sends none of this, and neither does any other AI tool.
+
 ## Save a conversation manually
 
 In an active Claude Code session, run `/constella:generate-memory`. In Codex, invoke `$constella:generate-memory` or select the generate-memory skill as a standalone request. The command sends earlier visible user and assistant text from the current local transcript as a personal snapshot. System messages, hidden reasoning and raw tool calls are excluded. Any code or sensitive information in ordinary chat text can still be included. Common credential patterns stop upload, but detection is incomplete. Avoid saving sensitive conversations.
