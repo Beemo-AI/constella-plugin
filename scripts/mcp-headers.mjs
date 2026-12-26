@@ -5,17 +5,16 @@
 // no key it prints {} and Claude Code signs in through the browser as before. The key goes nowhere but
 // stdout, and only when the server Claude Code is about to call is the one the key belongs to.
 
-import { apiBase, apiKey } from './lib/api.mjs';
+import { apiCredentials } from './lib/api.mjs';
 import { sameServer } from './lib/credentials.mjs';
 
 process.emitWarning = () => {};
 
 function headers(env) {
-  const key = apiKey(env);
+  const { base, key } = apiCredentials(env);
   if (!key) return {};
   const server = String(env.CLAUDE_CODE_MCP_SERVER_URL || '').trim();
-  const wanted = String(env.CONSTELLA_MCP_URL || '').trim() || apiBase(env);
-  if (server && !sameServer(server, wanted)) return {};
+  if (!sameServer(server, base)) return {};
   return { Authorization: `Bearer ${key}` };
 }
 

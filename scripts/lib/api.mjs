@@ -5,7 +5,8 @@
 
 import fs from 'node:fs';
 
-import { savedFor } from './credentials.mjs';
+import { credentialsFor, DEFAULT_API } from '../../opencode/servers.mjs';
+import { readCredentials } from './credentials.mjs';
 
 /** The plugin's version: the one in package.json (the only place it is written). '0.0.0' when unreadable. */
 function readVersion() {
@@ -18,40 +19,30 @@ function readVersion() {
 }
 
 export const VERSION = readVersion();
-export const DEFAULT_API = 'https://api.constella.app';
+export { DEFAULT_API };
 // How a person runs this CLI: the npm package `constella`. `@latest`, because npx keeps using a copy it already
 // has unless told to look for a newer one.
 export const COMMAND = 'npx -y constella@latest';
 
 /** CONSTELLA_API_URL with no trailing slash, or '' when the person did not set one. */
-function wantedBase(env) {
+export function wantedBase(env) {
   return String(env.CONSTELLA_API_URL || '').trim().replace(/\/+$/, '');
 }
 
-/**
- * The person's Constella key: the plugin option `api_key` (Claude Code exports it as
- * CLAUDE_PLUGIN_OPTION_API_KEY), else CONSTELLA_API_KEY, else the key `constella setup` saved on this
- * machine (only when it was saved for the server we are about to call). '' when there is none.
- */
-export function apiKey(env = process.env) {
+/* Read the key and destination together so a concurrent sign-in can't pair two different credentials. */
+export function apiCredentials(env = process.env) {
   const fromEnv = String(env.CLAUDE_PLUGIN_OPTION_API_KEY || env.CONSTELLA_API_KEY || '').trim();
-  if (fromEnv) return fromEnv;
-  const saved = savedFor(wantedBase(env), env);
-  return saved ? saved.api_key : '';
+  return credentialsFor(wantedBase(env), fromEnv, readCredentials(env));
 }
 
-/**
- * The API base URL with no trailing slash: CONSTELLA_API_URL, else the server the saved key belongs to (when
- * the saved key is the one in use), else https://api.constella.app.
- */
+/** The plugin option, shell key, or saved key, only when allowed for the selected server. */
+export function apiKey(env = process.env) {
+  return apiCredentials(env).key;
+}
+
+/** The selected server, also available for diagnostics when no key can be sent. */
 export function apiBase(env = process.env) {
-  const wanted = wantedBase(env);
-  if (wanted) return wanted;
-  if (!String(env.CLAUDE_PLUGIN_OPTION_API_KEY || env.CONSTELLA_API_KEY || '').trim()) {
-    const saved = savedFor('', env);
-    if (saved) return saved.api_url;
-  }
-  return DEFAULT_API;
+  return apiCredentials(env).base;
 }
 
 /** Where saves go ("me" today; a team box when configured): plugin option `save_to`, else CONSTELLA_SAVE_TO, else "me". */
@@ -106,6 +97,7 @@ export async function callTool({ base, key, client, name, args, timeoutMs = 1000
   try {
     const response = await fetch(`${base}/platform/v1/me/tools/${encodeURIComponent(name)}`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         authorization: `Bearer ${key}`,
         'content-type': 'application/json',
@@ -145,7 +137,7 @@ export async function callTool({ base, key, client, name, args, timeoutMs = 1000
  * Call one of the person's own routes (`/platform/v1/me<path>`). Never throws.
  * Returns { ok, status, data, code, message, detail, error }.
  */
-export async function callMe({ base, key, client = 'agents', method = 'GET', path = '', body = null, redirect = 'follow', timeoutMs = 15000 }) {
+export async function callMe({ base, key, client = 'agents', method = 'GET', path = '', body = null, redirect = 'error', timeoutMs = 15000 }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, Math.floor(timeoutMs)));
   try {

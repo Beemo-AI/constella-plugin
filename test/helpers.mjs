@@ -7,6 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeCredentials } from '../scripts/lib/credentials.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const HOOK = path.join(ROOT, 'scripts', 'constella-hook.mjs');
@@ -106,6 +107,18 @@ export function cleanEnv(extra = {}) {
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_CONFIG_GLOBAL = os.devNull;
   for (const [k, v] of Object.entries(extra)) if (v !== undefined) env[k] = v;
+  return env;
+}
+
+// Opt in a fake key to one test server, just as local sign-in binds a real key.
+// A bare environment override must never be enough to trust a loopback port.
+export function fakeApiEnv(extra) {
+  const env = cleanEnv(extra);
+  const key = env.CLAUDE_PLUGIN_OPTION_API_KEY || env.CONSTELLA_API_KEY;
+  if (key) {
+    if (!extra.CONSTELLA_HOME || !env.CONSTELLA_API_URL.startsWith('http://127.0.0.1:')) throw new Error('Expected an isolated fake API');
+    writeCredentials({ api_key: key, api_url: env.CONSTELLA_API_URL }, env);
+  }
   return env;
 }
 

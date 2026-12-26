@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { FAKE_KEY, cleanEnv, contextOf, fakeApi, makeRepo, recallAnswer, removeDir, runHook, tempDir } from './helpers.mjs';
+import { FAKE_KEY, fakeApiEnv, contextOf, fakeApi, makeRepo, recallAnswer, removeDir, runHook, tempDir } from './helpers.mjs';
 
 const cleanup = [];
 after(() => cleanup.forEach(removeDir));
@@ -21,7 +21,8 @@ before(() => {
 function codexEnv(api, { key = FAKE_KEY } = {}) {
   const data = tempDir('constella-codex-data-');
   cleanup.push(data);
-  return cleanEnv({
+  return fakeApiEnv({
+    CONSTELLA_HOME: data,
     CONSTELLA_API_URL: api,
     CONSTELLA_API_KEY: key || undefined,
     PLUGIN_ROOT: '/fake/codex/plugin',

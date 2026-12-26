@@ -21,7 +21,7 @@ import http from 'node:http';
 import path from 'node:path';
 
 import { DEFAULT_API, VERSION } from './api.mjs';
-import { homeDir, writeCredentials } from './credentials.mjs';
+import { homeDir, sameServer, writeCredentials } from './credentials.mjs';
 
 export const SIGN_IN_LIMIT_MS = 10 * 60 * 1000;
 export const DESKTOP_APP_URL = 'https://www.constella.app/download';
@@ -53,12 +53,14 @@ export function signInBase(env = process.env) {
 
 /** The MCP address for a base: CONSTELLA_MCP_URL, else <base>/mcp. */
 export function mcpUrl(base, env = process.env) {
-  return String(env.CONSTELLA_MCP_URL || '').trim() || `${base}/mcp`;
+  const target = String(env.CONSTELLA_MCP_URL || '').trim() || `${base}/mcp`;
+  return sameServer(target, base) ? target : '';
 }
 
 /** Where the sign-in routes live: the MCP address's own origin + /mcp/oauth. */
 export function oauthBase(base, env = process.env) {
-  return `${new URL(mcpUrl(base, env)).origin}/mcp/oauth`;
+  const target = mcpUrl(base, env);
+  return target ? `${new URL(target).origin}/mcp/oauth` : '';
 }
 
 export function signInFile(env = process.env) {
@@ -117,6 +119,7 @@ function base64url(buffer) {
 async function postJson(url, body, headers = {}) {
   const res = await fetch(url, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': USER_AGENT, ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(20000),
@@ -133,6 +136,7 @@ async function postJson(url, body, headers = {}) {
 async function postForm(url, form) {
   const res = await fetch(url, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', 'user-agent': USER_AGENT },
     body: new URLSearchParams(form).toString(),
     signal: AbortSignal.timeout(20000),
@@ -264,6 +268,7 @@ export async function runSignIn(env = process.env, { emailHint = '', limitMs = S
   const state = { pid: process.pid, started_at: started, status: 'starting', api_url: base };
   const fail = (message) => writeSignIn({ ...state, status: 'error', message, url: undefined }, env);
 
+  if (!oauth) return fail('Check the server addresses. Sign-in and the API must use the same server.');
   const expectedState = base64url(crypto.randomBytes(24));
   const verifier = base64url(crypto.randomBytes(48));
   const challenge = base64url(crypto.createHash('sha256').update(verifier).digest());

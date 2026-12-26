@@ -6,7 +6,7 @@ import { after, describe, test } from 'node:test';
 import { setupConstellaPlugin } from '../opencode/plugin.mjs';
 import { readRepoConfig, writeRepoConfig } from '../scripts/lib/repo.mjs';
 import { isRepoSeen, isTeamAccessDenied } from '../scripts/lib/state.mjs';
-import { CLI, FAKE_KEY, cleanEnv, contextOf, fakeApi, makeRepo, recallAnswer, removeDir, run, runHook, tempDir } from './helpers.mjs';
+import { CLI, FAKE_KEY, fakeApiEnv, contextOf, fakeApi, makeRepo, recallAnswer, removeDir, run, runHook, tempDir } from './helpers.mjs';
 
 const cleanup = [];
 after(() => cleanup.forEach(removeDir));
@@ -45,7 +45,7 @@ describe('team repo config (.constella.json) & hooks', () => {
       ]),
     );
     try {
-      const env = cleanEnv({
+      const env = fakeApiEnv({
         CONSTELLA_API_URL: api.url,
         CONSTELLA_API_KEY: FAKE_KEY,
         CLAUDE_PLUGIN_DATA: data,
@@ -83,7 +83,7 @@ describe('team repo config (.constella.json) & hooks', () => {
 
     const api = await fakeApi(() => recallAnswer([]));
     try {
-      const env = cleanEnv({
+      const env = fakeApiEnv({
         CONSTELLA_API_URL: api.url,
         CONSTELLA_API_KEY: FAKE_KEY,
         CLAUDE_PLUGIN_DATA: data,
@@ -122,7 +122,7 @@ describe('team repo config (.constella.json) & hooks', () => {
       return recallAnswer([]);
     });
     try {
-      const env = cleanEnv({
+      const env = fakeApiEnv({
         CONSTELLA_API_URL: api.url,
         CONSTELLA_API_KEY: FAKE_KEY,
         CLAUDE_PLUGIN_DATA: data,
@@ -175,7 +175,7 @@ describe('team repo config (.constella.json) & hooks', () => {
 
     try {
       // 1. Hook runs inside Claude Code (CLAUDE_PLUGIN_DATA set) before joining -> 403 caches denial in sharedHome.
-      const hookEnv = cleanEnv({
+      const hookEnv = fakeApiEnv({
         CONSTELLA_API_URL: api.url,
         CONSTELLA_API_KEY: FAKE_KEY,
         CLAUDE_PLUGIN_DATA: pluginData,
@@ -188,7 +188,7 @@ describe('team repo config (.constella.json) & hooks', () => {
       // 2. Teammate runs `constella team join <32-hex-id>` in a normal shell (NO CLAUDE_PLUGIN_DATA!).
       //    BUG 5: 32-hex UUID is sent as { team_id }, NOT { invite }.
       //    BUG 4: clears sharedHome denial cache so the very next hook session uses team memory immediately!
-      const shellEnv = cleanEnv({
+      const shellEnv = fakeApiEnv({
         CONSTELLA_API_URL: api.url,
         CONSTELLA_API_KEY: FAKE_KEY,
         CONSTELLA_HOME: sharedHome,
@@ -222,7 +222,7 @@ describe('team repo config (.constella.json) & hooks', () => {
     }));
 
     try {
-      const env = cleanEnv({
+      const env = fakeApiEnv({
         CONSTELLA_API_URL: api.url,
         CONSTELLA_API_KEY: FAKE_KEY,
         CLAUDE_PLUGIN_DATA: data,
@@ -276,7 +276,7 @@ describe('constella team CLI & setup --join', () => {
     });
 
     try {
-      const env = cleanEnv({
+      const env = fakeApiEnv({
         CONSTELLA_API_URL: api.url,
         CONSTELLA_API_KEY: FAKE_KEY,
         CLAUDE_PLUGIN_DATA: data,
@@ -329,7 +329,7 @@ describe('constella team CLI & setup --join', () => {
     });
 
     try {
-      const env = cleanEnv({
+      const env = fakeApiEnv({
         HOME: home,
         CONSTELLA_HOME: path.join(home, '.constella'),
         CONSTELLA_API_URL: api.url,

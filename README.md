@@ -207,7 +207,9 @@ node scripts/constella.mjs add --kind decision --id auth-refresh \
 node scripts/constella.mjs handoff --text "Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ..."
 ```
 
-`--repo owner/name` overrides the repo found by git. `--client <name>` names the tool (default `agents`). `CONSTELLA_API_URL` points it at another server.
+`--repo owner/name` overrides the repo found by git. `--client <name>` names the tool (default `agents`).
+
+Keys entered by hand are for Constella's production servers. To use a different server, unset `CONSTELLA_API_KEY`, set `CONSTELLA_API_URL` and run `constella setup` to sign in there. If you set `CONSTELLA_MCP_URL`, use the same server and port.
 
 Per-session handoff ids look like `handoff:agents:<24-hex>` when `--session-id` is given (or a fresh opaque `handoff:agents:task_<24-hex>` handle without one), so parallel sessions on the same branch never overwrite each other. Every memory `id` may use only letters, digits and `. _ : @ -` (at most 128 characters).
 

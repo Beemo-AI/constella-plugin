@@ -283,6 +283,12 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     ...(ctx && typeof ctx.options === 'object' ? ctx.options : {}),
     ...(overrideOptions && typeof overrideOptions === 'object' ? overrideOptions : {}),
   };
+  // Keep a factory's credentials separate from project settings, even if one
+  // uses an alias such as api_url. A partial override cannot inherit its other half.
+  const authFields = ['token', 'sessionToken', 'apiKey', 'apiUrl', 'api_url'];
+  if (authFields.some((field) => overrideOptions?.[field] !== undefined)) {
+    for (const field of authFields) mergedOptions[field] = overrideOptions[field];
+  }
   const config = resolveConfig(mergedOptions, mergedOptions.env || process.env);
   const client = createClient(config);
   const transcripts = new TranscriptManager(client, config);

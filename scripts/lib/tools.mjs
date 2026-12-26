@@ -23,7 +23,7 @@ import { homeDir, sameServer } from './credentials.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OPENCODE_PLUGIN_ID = 'constella-memory';
-const OPENCODE_PLUGIN_FILES = ['index.mjs', 'plugin.mjs', 'client.mjs', 'format.mjs', 'relevance.mjs', 'transcript.mjs', 'package.json'];
+const OPENCODE_PLUGIN_FILES = ['index.mjs', 'plugin.mjs', 'client.mjs', 'format.mjs', 'relevance.mjs', 'servers.mjs', 'transcript.mjs', 'package.json'];
 
 export const MARKETPLACE_SOURCE = 'Beemo-AI/constella-plugin';
 const PLUGIN = 'constella@constella';
