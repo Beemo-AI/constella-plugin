@@ -54,7 +54,7 @@ const USAGE = `Constella memory from the command line.
   constella doctor  (checks the setup: node, repo, key, api; plain lines, not JSON; exit 1 if one fails)
   constella recall  [--repo owner/name | --context-repos org/api,org/web] [--query "..."] [--files a.ts,b.ts] [--session-id sid] [--scope me|me+team:<id>|all] [--limit 8]
   constella read    --id <entry_id|handoff_ref> [--scope all|me|team:<id>]
-  constella add     --text "..." [--kind rule|decision|lesson|fact|todo|question] [--id slug]
+  constella add     --text "..." [--kind rule|decision|preference|lesson|fact|todo|question] [--id slug]
                     [--repo owner/name] [--path src/x.ts] [--replaces <id>] [--to me|team:<id>] [--title "..."]
   constella forget  --id <id> [--to me|team:<id>] [--because "..."]
   constella handoff --text "Goal: ... Done: ... Next: ... Open questions: ... Branch and key files: ..."

@@ -64,7 +64,7 @@ How to write it:
 
 - One fact per memory. Record the decision with its documented reason when available. Keep an unconfirmed suggestion in the personal handoff under Open questions.
 - `subject`: pass a short stable subject name so related facts share one entry (for example, `subject="Constella memory grouping"` can hold one rule for `core/new_brain/commit.py` and an extraction rule for `core/new_brain/extract.py`).
-- `kind`: one of `rule`, `decision`, `lesson`, `fact`, `todo`, `question`.
+- `kind`: one of `rule`, `decision`, `preference`, `lesson`, `fact`, `todo`, `question`. A taste ("I like short replies") is a `preference`. Anything to always follow is a `rule`, because rules are shown first at session start.
 - `places`: always say where it applies, using the narrowest locations supported by what the memory actually says — never assign a repo or file by current tab, working directory, or recent edit alone.
   - True in one repo/folder/file/function: `[{"repo": "owner/name", "path": "core/new_brain/commit.py", "function_name": "commit_proposal"}]`. Always pair `path` and `function_name` with `repo`; omit `path` or `function_name` when the rule applies more broadly.
   - Explicit cross-repo contract: pass a separate place object for each confirmed repo (`[{"repo": "acme/api", "path": "src/auth.py"}, {"repo": "acme/web", "path": "src/login.ts"}]`).
