@@ -240,6 +240,21 @@ describe("the header helper for Claude Code's MCP server", () => {
   });
 });
 
+describe('the tool list a session asks for', () => {
+  test('a cloud session asks for the canvas tools, and a computer keeps its list', async () => {
+    const box = sandbox();
+    try {
+      const cloud = { CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_01InventedSession' };
+      const there = await run(HEADERS, [], { env: box.env(cloud) });
+      assert.deepEqual(JSON.parse(there.stdout), { 'X-Constella-Tools': 'coding-cloud' });
+      const here = await run(HEADERS, [], { env: box.env({ ...cloud, CLAUDE_CODE_REMOTE: '' }) });
+      assert.deepEqual(JSON.parse(here.stdout), {});
+    } finally {
+      removeDir(box.dir);
+    }
+  });
+});
+
 describe('constella setup', () => {
   test('a sign-in cannot mint a key on one server and save it for another', async (t) => {
     const box = sandbox();

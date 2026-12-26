@@ -8,6 +8,7 @@ import { apiCredentials, callMe, DEFAULT_API } from './api.mjs';
 import { sameServer } from './credentials.mjs';
 import { scrub } from './debug.mjs';
 import { editedFilesFromToolCall } from './input.mjs';
+import { SECRET } from './secrets.mjs';
 import {
   filesByRepo,
   isSensitiveRelPath,
@@ -21,7 +22,6 @@ import {
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const COMMAND = /^(?:[/$](?:constella[:/])?generate-memory|\[\$(?:constella[:/])?generate-memory\]\([^()\r\n]*\/generate-memory\/SKILL\.md\))(?:\s+--repo\s+[\w./-]+)*$/i;
 const CLAUDE_COMMAND = /^(?:<command-(name|message)>\s*\/?(?:constella:)?generate-memory\s*<\/command-\1>\s*){1,2}(?:<command-args>\s*(?:--repo\s+[\w./-]+\s*)*<\/command-args>)?$/;
-const SECRET = /-----BEGIN (?:[\w ]+ )?PRIVATE KEY-----|\b(?:cps_|sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]{8,}|(?:password|token|api[_-]?key|secret)["']?\s*[:=]\s*["']?[^\s"']{4,}/i;
 const MAX_TURN_PATHS = 50;
 const MAX_TOTAL_PATH_CHARS = 50000;
 const MAX_RAW_EDITS_PER_EVENT = 200;
