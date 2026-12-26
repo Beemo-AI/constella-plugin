@@ -180,7 +180,7 @@ The turns before you pressed Sync are kept in the session's own machine, so they
 
 A session on your own computer sends none of this, and neither does any other AI tool.
 
-To sign a cloud session in, save your key once as a network secret of the cloud environment your sessions use: at claude.ai/code, edit the environment, open **Network secrets**, press **Add secret**, and put `api.constella.app` under **Allowed websites** and your key as the header's **Value**. Claude's proxy adds the key to a request after it has left the session, so neither Claude nor the plugin ever sees it, and the secret also lets the session reach Constella. Without it nothing arrives in Constella, and the conversation waits in the session's machine.
+To sign a cloud session in, save your key once as a network secret of the cloud environment your sessions use: at claude.ai/code, edit the environment, open **Network secrets**, press **Add secret**, and put `api.constella.app` under **Allowed websites** and your key as the header's **Value**. On some Team and Enterprise plans the form is shorter: the same two go under **Host** and **Token**. Claude's proxy adds the key to a request after it has left the session, so neither Claude nor the plugin ever sees it, and the secret also lets the session reach Constella. Without it nothing arrives in Constella, and the conversation waits in the session's machine.
 
 ## Save a conversation manually
 
