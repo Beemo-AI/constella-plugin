@@ -376,6 +376,9 @@ export function parseJsonc(raw) {
     if (ch === '/' && next === '*') {
       i += 2;
       while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i += 1;
+      if (i === text.length) throw new SyntaxError('Unterminated block comment');
+      // A comment separates tokens like whitespace; deleting it can make invalid JSON valid.
+      out += ' ';
       i += 2;
       continue;
     }
