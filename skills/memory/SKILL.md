@@ -64,7 +64,7 @@ How to write it:
 
 - One fact per memory. Record the decision with its documented reason when available. Keep an unconfirmed suggestion in the personal handoff under Open questions.
 - `subject`: the ONE thing this memory is about, by its own name with zero qualifiers: `"Osprey"`, never `"Osprey Payments"` or `"Osprey Payments Languages"`. To check, turn the name around with "of": "Osprey Payments" is the payments of Osprey, so the subject is `"Osprey"`. Everything about Osprey then sits on one entry. When a memory is about several things, name the main one and write the names of the others in `text`: Constella puts it on their entries too.
-- `kind`: one of `rule`, `decision`, `lesson`, `fact`, `todo`, `question`.
+- `kind`: one of `rule`, `decision`, `preference`, `lesson`, `fact`, `todo`, `question`. A taste ("I like short replies") is a `preference`. Anything to always follow is a `rule`, because rules are shown first at session start.
 - `places`: always say where it applies, using the narrowest locations supported by what the memory actually says — never assign a repo or file by current tab, working directory, or recent edit alone.
   - True in one repo/folder/file/function: `[{"repo": "owner/name", "path": "core/new_brain/commit.py", "function_name": "commit_proposal"}]`. Always pair `path` and `function_name` with `repo`; omit `path` or `function_name` when the rule applies more broadly.
   - Explicit cross-repo contract: pass a separate place object for each confirmed repo (`[{"repo": "acme/api", "path": "src/auth.py"}, {"repo": "acme/web", "path": "src/login.ts"}]`).
