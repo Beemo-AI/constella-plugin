@@ -5,7 +5,7 @@ import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { FILE_CAP, START_CAP, ageText, clip, fallbackBlock, fileBlock, noRepoFallbackBlock, noRepoStartBlock, sessionHandoffId, startBlock } from '../scripts/lib/format.mjs';
 
-import { formatStartBlock, formatFallbackBlock } from '../opencode/format.mjs';
+import { formatStartBlock, formatFallbackBlock, formatTurnRecallBlock } from '../opencode/format.mjs';
 
 test('startup and fallback prompts distinguish historical code from decisions', () => {
   const repo = { repo: 'acme/web', branch: 'main', sources: [] };
@@ -277,7 +277,7 @@ describe('fallbackBlock and fileBlock', () => {
   });
 });
 
-test('paired repository labels survive startup, handoff, file and OpenCode rendering', () => {
+test('labels of repos, clients and roles survive startup, handoff, file and OpenCode rendering', () => {
   const src = {
     id: 'a', object_kind: 'episode', text: 'Authentication', scope_kind: 'team',
     places: [{ repo: 'acme/service', path: 'login/' }, { repo: 'acme/site' }],
@@ -295,6 +295,22 @@ test('paired repository labels survive startup, handoff, file and OpenCode rende
     places: [{ repo: 'acme/service', path: 'core/commit.py', function_name: 'commit_proposal' }],
   };
   assert.match(fileBlock({ repo: 'acme/service', files: ['core/commit.py'], sources: [fnSrc] }), /Repos acme\/service:core\/commit\.py#commit_proposal/);
+
+  const nurse = {
+    id: 'n', object_kind: 'record', text: 'Needs a state licence.',
+    places: [{ kind: 'client', key: 'acme', label: 'Acme Corp' }, { kind: 'role', key: 'nurse' }],
+  };
+  const page = { ...nurse, object_kind: 'entry', places: [{ repo: 'acme/site' }, { kind: 'client', key: 'globex' }] };
+  for (const render of [
+    (sources) => startBlock({ ...common, sources }), (sources) => noRepoStartBlock({ ...common, sources }),
+    (sources) => fileBlock({ ...common, sources }), (sources) => formatStartBlock({ sources }).text,
+    (sources) => formatTurnRecallBlock({ sources }).text,
+  ]) {
+    assert.match(render([nurse]), /\[Only for client Acme Corp, role nurse\] Needs a state licence/);
+    // A page collects memories about many things, so it is not "only" for any of them.
+    assert.match(render([page]), /\[Entry includes acme\/site \u00b7 Entry includes client globex\]/);
+    assert.doesNotMatch(render([{ id: 'g', text: 'I like short calls.', places: [] }]), /Only for /);
+  }
 
   const links = startBlock({repo: 'acme/service', sources:[{id:'s',text:'Slack guidelines'}]});
   assert.match(links, /Slack guidelines/);

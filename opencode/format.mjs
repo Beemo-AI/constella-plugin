@@ -1,17 +1,20 @@
 import { repoBadge, REPO_GUIDANCE } from './relevance.mjs';
 
-// Compact, prompt-cache-safe formatting for OpenCode v2 context injection.
+// Prompt-cache-safe formatting for OpenCode v2 context injection.
 //
 // Design rules:
 // - The session-start block is computed ONCE per session and pushed identically on every turn so
 //   provider prompt caching stays warm.
-// - Hard character caps keep token overhead predictable (`START_CAP = 10000`, `TURN_CAP = 1200`).
-//   10,000, not 3,500 (2026-12-03): 3,500 chars starved the start block once a workspace had many rules,
-//   so pinned notes and the index were cut; ~10k chars is still only ~2.5k tokens, cached once per session.
+// - It shows every memory the server sent, in full: a cut or missing one is one the agent does not know about.
+// - The recall on every turn stays small (`TURN_CAP`), because each message adds another one.
 // - Works identically for coding repos (repo/files) and non-code teams (role/client/task/topic).
 
-export const START_CAP = 10000;
+// A safety stop, not a size to aim for: one memory may hold 100,000 characters, and a start text larger than the
+// model's window fails every call of the session. About 50,000 tokens, or 500 memories of 300 characters. In UTF-8
+// bytes, because those follow tokens more closely than characters do: a Japanese character is about one token.
+export const START_CAP = 200000;
 export const TURN_CAP = 1200;
+// The short form of a memory, for the recall on every turn and for a start text that would pass START_CAP.
 const HANDOFF_CUT = 900;
 const TITLE_CUT = 100;
 const ITEM_CUT = 220;
@@ -63,8 +66,9 @@ function scopeBadge(src) {
   return s.slice(0, 32);
 }
 
-function titleAndText(src, textMax) {
-  const title = clip(src?.title, TITLE_CUT);
+/** "title: text" without saying the same words twice, in full unless `textMax` asks for the short form. */
+function titleAndText(src, textMax = Infinity) {
+  const title = clip(src?.title, textMax === Infinity ? Infinity : TITLE_CUT);
   const text = clip(src?.text, textMax);
   if (title && text && !text.toLowerCase().startsWith(title.replace(/…$/, '').toLowerCase())) {
     return repoBadge(src) + `${title}: ${text}`;
@@ -72,6 +76,7 @@ function titleAndText(src, textMax) {
   return repoBadge(src) + (text || title || '(no text)');
 }
 
+/** Each memory once. A text the server shortened (`truncated`) ends in "…", like one shortened here. */
 function cleanSources(sources) {
   const seen = new Set();
   const out = [];
@@ -80,20 +85,28 @@ function cleanSources(sources) {
     const id = typeof src.id === 'string' || typeof src.id === 'number' ? String(src.id) : '';
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    out.push({ ...src, id });
+    out.push({ ...src, id, text: src.truncated === true ? `${src.text}…` : src.text });
   }
   return out;
 }
 
+const byteLength = (text) => Buffer.byteLength(text, 'utf8');
+
+/** Adds lines while they fit in `budget`, counted in characters unless `measure` says otherwise. */
 class BudgetLines {
-  constructor(budget) {
+  constructor(budget, measure = (line) => line.length) {
     this.budget = budget;
+    this.measure = measure;
     this.lines = [];
     this.dropped = 0;
   }
 
+  size(lines) {
+    return lines.reduce((n, line) => n + this.measure(line) + 1, 0);
+  }
+
   add(lines) {
-    const size = lines.reduce((n, line) => n + line.length + 1, 0);
+    const size = this.size(lines);
     if (size > this.budget) {
       this.dropped += 1;
       return false;
@@ -110,7 +123,8 @@ const BUILD_DOCS_GUIDANCE =
   '- Integrating Constella into an app, code, custom agents, or API is separate from tracking memories across coding agents here (you) and collaborating with teammates — refer to https://www.constella.app/dev/docs (index: https://www.constella.app/dev/docs/llms.txt).';
 
 /**
- * Format the static session-start memory block (`<constella-memory>...</constella-memory>`).
+ * Format the static session-start memory block (`<constella-memory>...</constella-memory>`): every memory of
+ * `result`, in full. When that would pass START_CAP, the last long ones are shortened first.
  * Returns `{ text, shownIds }` so later turn recalls can skip already-shown memory IDs.
  */
 export function formatStartBlock(result, { workspaceId = '', repo = '', recallMode = 'hybrid' } = {}) {
@@ -128,7 +142,7 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     'Memory tools:',
     '- Call `constella_recall` whenever the user asks about past work, people, clients, roles, decisions, or preferences not shown below.',
     '- Call `constella_read` with an entry `id` to read a full structured memory entry, or with a user-selected personal handoff `id` to open it as read-only background.',
-    '- Call `constella_fetch` with an item `id` to read the full text of any compact index note below.',
+    '- Call `constella_fetch` with an item `id` to read the rest of a memory that ends in "…".',
     '- Call `constella_save` to save durable rules, decisions, preferences, or a session handoff. Send a `subject` (the ONE thing it is about, by its own name with zero qualifiers: "Osprey", never "Osprey Payments"), the decision with its reason, and explicit `places` (`[]` for global preferences, canonical `{repo, path, function_name}` for code with `path`/`function_name` paired with `repo`, or `{kind, key}` for non-code). Use `scope="me"` for personal notes and `scope="workspace"` ONLY for facts meant for the whole team.',
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
@@ -140,8 +154,8 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
   }
   const footer = ['', ...guidance, '</constella-memory>'];
 
-  const overhead = headerParts.join('\n').length + footer.join('\n').length + 120;
-  const filler = new BudgetLines(Math.max(400, START_CAP - overhead));
+  const overhead = byteLength(headerParts.join('\n')) + byteLength(footer.join('\n')) + 120;
+  const filler = new BudgetLines(START_CAP - overhead, byteLength);
 
   const candidates = Array.isArray(result?.handoff_candidates)
     ? result.handoff_candidates.filter((c) => c && typeof c === 'object' && (c.ref || c.id))
@@ -162,50 +176,41 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
   const indexItems = sources.filter((s) => s.tier === 'index' && !handoffs.includes(s) && !rules.includes(s));
   const notes = sources.filter((s) => !handoffs.includes(s) && !rules.includes(s) && !indexItems.includes(s));
 
-  if (handoffs.length) {
-    const h = handoffs[0];
+  const rows = [];
+  const [h] = handoffs;
+  if (h) {
     const meta = [scopeBadge(h), repoBadge(h).trim(), whoSaved(h)].filter(Boolean).join(' · ');
-    const lines = ['', `## Last Handoff${meta ? ` (${meta})` : ''} [id:${h.id}]`, clipLines(h.text || h.title, HANDOFF_CUT)];
-    if (filler.add(lines)) shownIds.add(h.id);
+    const text = h.text || h.title;
+    rows.push({
+      id: h.id,
+      heading: `## Last Handoff${meta ? ` (${meta})` : ''} [id:${h.id}]`,
+      full: clipLines(text, Infinity),
+      short: clipLines(text, HANDOFF_CUT),
+    });
   }
-
-  if (rules.length) {
-    let headingAdded = false;
-    for (const r of rules) {
-      const meta = [scopeBadge(r), whoSaved(r)].filter(Boolean).join(' · ');
-      const bullet = `- [rule${meta ? `, ${meta}` : ''}] ${titleAndText(r, ITEM_CUT)} [id:${r.id}]`;
-      const block = headingAdded ? [bullet] : ['', '## Rules', bullet];
-      if (filler.add(block)) {
-        headingAdded = true;
-        shownIds.add(r.id);
-      }
+  const addRows = (memories, heading, metaOf, shortMax) => {
+    for (const m of memories) {
+      const line = (textMax) => `- [${metaOf(m)}] ${titleAndText(m, textMax)} [id:${m.id}]`;
+      rows.push({ id: m.id, heading, full: line(Infinity), short: line(shortMax) });
     }
-  }
+  };
+  const origin = (m) => [scopeBadge(m), whoSaved(m)].filter(Boolean).join(' · ');
+  const kindOf = (m) => oneLine(m.kind || 'memory');
+  addRows(rules, '## Rules', (m) => ['rule', origin(m)].filter(Boolean).join(', '), ITEM_CUT);
+  addRows(notes, '## Relevant Context', (m) => [kindOf(m), origin(m)].filter(Boolean).join(' · '), ITEM_CUT);
+  addRows(indexItems, '## Memory Index (a text here may be a summary; call constella_fetch with its id for all of it)', kindOf, INDEX_CUT);
 
-  if (notes.length) {
-    let headingAdded = false;
-    for (const n of notes) {
-      const kind = oneLine(n.kind || 'memory');
-      const meta = [kind, scopeBadge(n), whoSaved(n)].filter(Boolean).join(' · ');
-      const bullet = `- [${meta}] ${titleAndText(n, ITEM_CUT)} [id:${n.id}]`;
-      const block = headingAdded ? [bullet] : ['', '## Relevant Context', bullet];
-      if (filler.add(block)) {
-        headingAdded = true;
-        shownIds.add(n.id);
-      }
-    }
-  }
-
-  if (indexItems.length) {
-    let headingAdded = false;
-    for (const item of indexItems) {
-      const kind = oneLine(item.kind || 'memory');
-      const bullet = `- [${kind}] ${titleAndText(item, INDEX_CUT)} [id:${item.id}]`;
-      const block = headingAdded ? [bullet] : ['', '## Memory Index (call constella_fetch with id for full text)', bullet];
-      if (filler.add(block)) {
-        headingAdded = true;
-        shownIds.add(item.id);
-      }
+  // A row stays in full only while the short form of every later one still fits: a few very long memories, such as
+  // saved documents, never push out the short ones behind them.
+  let later = filler.size(rows.map((row) => row.short));
+  let heading = '';
+  for (const row of rows) {
+    later -= filler.size([row.short]);
+    const above = row.heading === heading ? [] : ['', row.heading];
+    const fits = filler.size([...above, row.full]) + later <= filler.budget;
+    if (filler.add([...above, fits ? row.full : row.short])) {
+      heading = row.heading;
+      shownIds.add(row.id);
     }
   }
 
@@ -232,8 +237,10 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     }
   }
 
-  if (filler.dropped > 0) {
-    filler.lines.push(`(${filler.dropped} more memories omitted; call constella_recall to search.)`);
+  // `more` is the server saying that it held some back too, so what was dropped here is only a part.
+  if (filler.dropped > 0 || result?.more === true) {
+    const count = filler.dropped > 0 ? `${filler.dropped}${result?.more === true ? '+' : ''} more` : 'More';
+    filler.lines.push(`(${count} memories omitted; call constella_recall to search.)`);
   }
 
   return {

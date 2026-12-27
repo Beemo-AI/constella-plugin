@@ -4,10 +4,12 @@ Shared workspace + private personal memory for **OpenCode v2** (`@opencode/plugi
 
 ## What it does
 
-- **Session start (prompt-cache safe):** On the first turn of a session, calls `memory_recall(mode="start")` once, formats the last handoff, active rules, pinned context, and a compact memory index, and injects that exact same static block on subsequent turns so provider prompt caches stay warm.
+- **Session start (prompt-cache safe):** On the first turn of a session, calls `memory_recall(mode="start")` once, formats the last handoff, active rules, pinned context, and all other memories, and injects that exact same static block on subsequent turns so provider prompt caches stay warm.
+  - **How much:** a user of your app (`userId`) gets everything that applies, up to 500 memories. A personal key gets up to 100. The plugin shows each one as the server sent it, and shortens long ones only when the block would pass 200 KB (about 50,000 tokens). The server itself shortens very long memories (they end in "…") and, for a personal key, the texts in the Memory Index; the agent reads the whole text with `constella_fetch`. When memories are left out, the block says so.
+  - **What applies:** everything saved with no place, and what was saved for the session's own `places`. A memory saved for a client, role or other place says so: `[Only for client acme]`. When the session names no `places`, the memories of all clients come, each with that label.
 - **On-demand tools (`ctx.tool.transform`):**
   - `constella_recall` — search across personal + workspace memory (`scope`: `"all"`, `"me"`, or `"workspace"`).
-  - `constella_fetch` — read the full text of any compact index hit by `id`.
+  - `constella_fetch` — read the full text of any shortened memory by `id`.
   - `constella_save` — save a durable rule, decision, preference, lesson, fact, or handoff (`scope="me"` default; `scope="workspace"` only when intentionally sharing with the team). Stamps `agent: "opencode"`, `session_id`, and code or non-code `places`.
   - `constella_forget` — remove a personal memory or retire a workspace memory by `id`.
   - `constella_upload_session` — scrub and upload the current session transcript to the member's private box on demand.
@@ -112,6 +114,6 @@ export default Plugin.define(
 | `agent` | `CONSTELLA_AGENT` | `"opencode"` | Agent name recorded in actor provenance & `X-Constella-Client`. |
 | `recallMode` | `CONSTELLA_RECALL_MODE` | `"hybrid"` | `"hybrid"`, `"tools"`, or `"every_turn"`. |
 | `uploadMode` | `CONSTELLA_UPLOAD_MODE` | `"end"` | `"end"` (full transcript at close), `"incremental"` (`chunk_seq` on idle), or `"manual"`. |
-| `places` | `CONSTELLA_DEFAULT_PLACES` (JSON) | `[]` | Default non-code or code places attached to recall, saves, and ingests. |
+| `places` | `CONSTELLA_DEFAULT_PLACES` (JSON) | `[]` | Default non-code or code places attached to recall, saves, and ingests. A save that names no places of its own is filed under these, and then stays out of sessions about another client or role. |
 | `beforeUpload` | — *(JS/TS only)* | `null` | Async `(payload) => scrubbedPayload \| null` scrubber hook. |
 | `fileRecall` | — | `true` | Surface folder memories before first edit in git repos. |

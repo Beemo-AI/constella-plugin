@@ -10,8 +10,10 @@ import defaultExport, {
   createConstellaPlugin,
   resolveConfig,
   formatStartBlock,
+  formatTurnRecallBlock,
   TranscriptManager,
 } from '../opencode/index.mjs';
+import { START_CAP } from '../opencode/format.mjs';
 import { parseJsonc, setUpOpenCode, withOpenCodePlugin } from '../scripts/lib/tools.mjs';
 import { writeCredentials } from '../scripts/lib/credentials.mjs';
 
@@ -228,10 +230,10 @@ test('no-repo session start loads once, stays byte-identical across turns (promp
     const req = srv.requests[0];
     assert.equal(req.headers.authorization, 'Bearer cps_secret_alice_token');
     assert.equal(req.headers['x-constella-client'], 'opencode');
+    // No `limit`: only then does the server bring an app's user everything that applies.
     assert.deepEqual(req.body.arguments, {
       mode: 'start',
       scope: 'all',
-      limit: 50,
       session_id: 'oc_sess_1',
       places: [{ kind: 'role', key: 'senior-frontend' }],
     });
@@ -548,7 +550,7 @@ test('beforeUpload returning null skips upload cleanly; server 500 fails open wi
   }
 });
 
-test('resolveConfig falls back to env vars and TranscriptManager + formatStartBlock stay under caps', () => {
+test('resolveConfig falls back to env vars', () => {
   const cfg = resolveConfig({}, {
     CONSTELLA_SESSION_TOKEN: 'cps_env',
     CONSTELLA_USER_ID: 'u_env',
@@ -564,17 +566,91 @@ test('resolveConfig falls back to env vars and TranscriptManager + formatStartBl
   assert.equal(cfg.uploadMode, 'incremental');
   assert.deepEqual(cfg.defaultPlaces, [{ kind: 'client', key: 'acme' }]);
 
-  const big = Array.from({ length: 80 }, (_, i) => ({
-    id: `m-${i}`,
-    kind: 'fact',
-    title: `Fact ${i}`,
-    text: 'X'.repeat(300),
-  }));
-  const formatted = formatStartBlock({ sources: big });
-  assert.ok(formatted.text.length <= 10000);
-  assert.match(formatted.text, /more memories omitted/);
-
   assert.equal(typeof TranscriptManager, 'function');
+});
+
+test("a person's own account asks for the most the server gives a person", async () => {
+  const srv = await startMockServer(() => ({ body: { result: { sources: [], handoff_candidates: [] } } }));
+  try {
+    const { ctx, sessionHooks } = makeMockV2Context({ apiUrl: srv.baseUrl, token: 'csk_me', repo: '' });
+    const handle = await createConstellaPlugin().setup(ctx);
+    await sessionHooks.get('context')({ sessionId: 'oc_me', system: [], messages: [] });
+    assert.equal(srv.requests[0].url, '/platform/v1/me/tools/memory_recall');
+    // Without a `limit` the server gives a person only 20.
+    assert.deepEqual(srv.requests[0].body.arguments, { mode: 'start', scope: 'me', limit: 100, session_id: 'oc_me' });
+    await handle.dispose();
+  } finally {
+    await srv.close();
+  }
+});
+
+test('session start shows every memory in full: all 500, a long rule, and the whole handoff', () => {
+  const handoff = `Goal: fill the role\n${'Done: one more call. '.repeat(200)}\nNext: send the offer`;
+  const rule = `${'Ask about shifts first. '.repeat(100)}Never on Sundays`;
+  const habits = Array.from({ length: 500 }, (_, i) => ({
+    id: `m-${i}`, tier: 'index', kind: 'preference', title: '', text: `Habit ${i}: ${'x'.repeat(250)} end of ${i}`,
+  }));
+  const { text, shownIds } = formatStartBlock({
+    sources: [
+      { id: 'ho', tier: 'handoff', kind: 'handoff', text: handoff },
+      { id: 'r', tier: 'rule', kind: 'rule', title: 'Shifts', text: rule },
+      ...habits,
+    ],
+  });
+  assert.match(text, /Next: send the offer/);
+  assert.match(text, /Never on Sundays/);
+  for (const h of habits) assert.ok(text.includes(h.text), `${h.id} is not in full`);
+  assert.equal(shownIds.size, 502);
+  assert.doesNotMatch(text, /omitted/);
+});
+
+test('a memory the server shortened ends in "…", so the agent knows there is more to fetch', () => {
+  // The server sends at most 4,000 characters of one memory, and says so with `truncated`.
+  const { text } = formatStartBlock({
+    sources: [
+      { id: 'ho', tier: 'handoff', kind: 'handoff', text: 'Goal: fill the role\nDone: one more', truncated: true },
+      { id: 'r', tier: 'rule', kind: 'rule', text: 'Ask about shifts', truncated: true },
+      { id: 'whole', tier: 'index', kind: 'preference', text: 'Short calls.', truncated: false },
+    ],
+  });
+  assert.match(text, /^Done: one more\u2026$/m);
+  assert.match(text, /Ask about shifts\u2026 \[id:r\]/);
+  assert.match(text, /Short calls\. \[id:whole\]/);
+  assert.match(text, /`constella_fetch` with an item `id` to read the rest of a memory that ends in "\u2026"/);
+});
+
+test('past the safety stop, very long memories shrink and none of the short ones behind them go missing', () => {
+  const size = (value) => Buffer.byteLength(value, 'utf8');
+  for (const letter of ['x', '\u8ad6']) {
+    const documents = Array.from({ length: 6 }, (_, i) => ({ id: `doc-${i}`, tier: 'index', kind: 'fact', text: letter.repeat(50000) }));
+    const habits = Array.from({ length: 300 }, (_, i) => ({ id: `m-${i}`, tier: 'index', kind: 'preference', text: `Habit number ${i}.` }));
+    const { text, shownIds } = formatStartBlock({ sources: [...documents, ...habits] });
+    // In bytes: a Japanese text has about four times the tokens of an English one of the same length.
+    assert.ok(size(text) <= START_CAP, `${size(text)} bytes`);
+    assert.ok(text.includes(letter.repeat(50000)), 'the first one still fits in full');
+    assert.match(text, new RegExp(`${letter}\u2026 \\[id:doc-5\\]`));
+    for (const h of habits) assert.ok(text.includes(h.text), `${h.id} went missing`);
+    assert.equal(shownIds.size, 306);
+    assert.doesNotMatch(text, /omitted/);
+  }
+});
+
+test('session start says so when there are more memories than it shows', () => {
+  const one = { id: 'm', kind: 'fact', text: 'Acme pays 32 an hour.' };
+  assert.doesNotMatch(formatStartBlock({ sources: [one] }).text, /omitted/);
+  assert.match(formatStartBlock({ sources: [one], more: true }).text, /\(More memories omitted; call constella_recall to search\.\)/);
+
+  const tooMany = Array.from({ length: 1000 }, (_, i) => ({ id: `m-${i}`, kind: 'fact', text: `${i} ${'x'.repeat(400)}` }));
+  const count = (result) => Number(formatStartBlock(result).text.match(/\((\d+)\+? more memories omitted; call constella_recall/)[1]);
+  assert.equal(count({ sources: tooMany }), 1000 - formatStartBlock({ sources: tooMany }).shownIds.size);
+  assert.match(formatStartBlock({ sources: tooMany, more: true }).text, /\(\d+\+ more memories omitted;/);
+});
+
+test('the recall on every turn keeps its small size', () => {
+  const sources = Array.from({ length: 10 }, (_, i) => ({ id: `m-${i}`, kind: 'fact', text: `${i} ${'x'.repeat(500)}` }));
+  const { text } = formatTurnRecallBlock({ sources });
+  assert.ok(text.length <= 1200);
+  assert.match(text, /x\u2026 \[id:m-0\]/);
 });
 
 test('OpenCode cannot redirect a personal or session key by changing the API URL', () => {
