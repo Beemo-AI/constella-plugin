@@ -5,7 +5,7 @@ Shared workspace + private personal memory for **OpenCode v2** (`@opencode/plugi
 ## What it does
 
 - **Session start (prompt-cache safe):** On the first turn of a session, calls `memory_recall(mode="start")` once, formats the last handoff, active rules, pinned context, and all other memories, and injects that exact same static block on subsequent turns so provider prompt caches stay warm.
-  - **How much:** a user of your app (`userId`) gets everything that applies, up to 500 memories. A personal key gets up to 100. Each memory comes in full. Only when the block would pass 200 KB (about 50,000 tokens) are long memories at the end shortened, and the agent reads the rest with `constella_fetch`. When memories are left out, the block says so.
+  - **How much:** a user of your app (`userId`) gets everything that applies, up to 500 memories. A personal key gets up to 100. The plugin shows each one as the server sent it, and shortens long ones only when the block would pass 200 KB (about 50,000 tokens). The server itself shortens very long memories (they end in "…") and, for a personal key, the texts in the Memory Index; the agent reads the whole text with `constella_fetch`. When memories are left out, the block says so.
   - **What applies:** everything saved with no place, and what was saved for the session's own `places`. A memory saved for a client, role or other place says so: `[Only for client acme]`. When the session names no `places`, the memories of all clients come, each with that label.
 - **On-demand tools (`ctx.tool.transform`):**
   - `constella_recall` — search across personal + workspace memory (`scope`: `"all"`, `"me"`, or `"workspace"`).

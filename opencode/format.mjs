@@ -76,6 +76,7 @@ function titleAndText(src, textMax = Infinity) {
   return repoBadge(src) + (text || title || '(no text)');
 }
 
+/** Each memory once. A text the server shortened (`truncated`) ends in "…", like one shortened here. */
 function cleanSources(sources) {
   const seen = new Set();
   const out = [];
@@ -84,7 +85,7 @@ function cleanSources(sources) {
     const id = typeof src.id === 'string' || typeof src.id === 'number' ? String(src.id) : '';
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    out.push({ ...src, id });
+    out.push({ ...src, id, text: src.truncated === true ? `${src.text}…` : src.text });
   }
   return out;
 }
@@ -141,7 +142,7 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     'Memory tools:',
     '- Call `constella_recall` whenever the user asks about past work, people, clients, roles, decisions, or preferences not shown below.',
     '- Call `constella_read` with an entry `id` to read a full structured memory entry, or with a user-selected personal handoff `id` to open it as read-only background.',
-    '- Call `constella_fetch` with an item `id` to read the full text of a memory that is shortened below.',
+    '- Call `constella_fetch` with an item `id` to read the rest of a memory that ends in "…".',
     '- Call `constella_save` to save durable rules, decisions, preferences, or a session handoff. Send a `subject` (the ONE thing it is about, by its own name with zero qualifiers: "Osprey", never "Osprey Payments"), the decision with its reason, and explicit `places` (`[]` for global preferences, canonical `{repo, path, function_name}` for code with `path`/`function_name` paired with `repo`, or `{kind, key}` for non-code). Use `scope="me"` for personal notes and `scope="workspace"` ONLY for facts meant for the whole team.',
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
@@ -197,7 +198,7 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
   const kindOf = (m) => oneLine(m.kind || 'memory');
   addRows(rules, '## Rules', (m) => ['rule', origin(m)].filter(Boolean).join(', '), ITEM_CUT);
   addRows(notes, '## Relevant Context', (m) => [kindOf(m), origin(m)].filter(Boolean).join(' · '), ITEM_CUT);
-  addRows(indexItems, '## Memory Index (a text here may be shortened; call constella_fetch with its id for all of it)', kindOf, INDEX_CUT);
+  addRows(indexItems, '## Memory Index (a text here may be a summary; call constella_fetch with its id for all of it)', kindOf, INDEX_CUT);
 
   // A row stays in full only while the short form of every later one still fits: a few very long memories, such as
   // saved documents, never push out the short ones behind them.

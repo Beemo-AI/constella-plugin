@@ -604,6 +604,21 @@ test('session start shows every memory in full: all 500, a long rule, and the wh
   assert.doesNotMatch(text, /omitted/);
 });
 
+test('a memory the server shortened ends in "…", so the agent knows there is more to fetch', () => {
+  // The server sends at most 4,000 characters of one memory, and says so with `truncated`.
+  const { text } = formatStartBlock({
+    sources: [
+      { id: 'ho', tier: 'handoff', kind: 'handoff', text: 'Goal: fill the role\nDone: one more', truncated: true },
+      { id: 'r', tier: 'rule', kind: 'rule', text: 'Ask about shifts', truncated: true },
+      { id: 'whole', tier: 'index', kind: 'preference', text: 'Short calls.', truncated: false },
+    ],
+  });
+  assert.match(text, /^Done: one more\u2026$/m);
+  assert.match(text, /Ask about shifts\u2026 \[id:r\]/);
+  assert.match(text, /Short calls\. \[id:whole\]/);
+  assert.match(text, /`constella_fetch` with an item `id` to read the rest of a memory that ends in "\u2026"/);
+});
+
 test('past the safety stop, very long memories shrink and none of the short ones behind them go missing', () => {
   const size = (value) => Buffer.byteLength(value, 'utf8');
   for (const letter of ['x', '\u8ad6']) {
