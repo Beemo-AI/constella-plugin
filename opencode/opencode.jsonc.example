@@ -24,7 +24,9 @@
         // - "manual": only upload when `constella_upload_session` is called
         "uploadMode": "end",
 
-        // Optional non-code places for teams without a git repo (recruiting, ops, support):
+        // Optional: what this session is about, for teams without a git repo (recruiting, ops, support).
+        // It brings the memories of that role or client next to all general ones. A save that names no places
+        // of its own is filed under these too, so leave it out when a session is not about one role or client.
         "places": [
           { "kind": "role", "key": "senior-frontend" }
         ]

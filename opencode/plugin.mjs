@@ -1,8 +1,8 @@
 // Constella Memory plugin for OpenCode v2 (`@opencode/plugin`).
 //
 // Design:
-// - Session start (`ctx.session.hook("context")`): loads rules, handoff, pinned memories, and a
-//   compact memory index ONCE per session via `memory_recall(mode="start")`. Works both in git
+// - Session start (`ctx.session.hook("context")`): loads the handoff, the rules and every other memory
+//   that applies, in full, ONCE per session via `memory_recall(mode="start")`. Works both in git
 //   repos and in non-code workspaces (recruiting, ops, support) with zero repo required. The start
 //   block is cached verbatim across turns to preserve provider prompt caching.
 // - Mid-session recall:
@@ -27,6 +27,10 @@ import { formatFallbackBlock, formatStartBlock, formatTurnRecallBlock } from './
 import { TranscriptManager, latestUserPrompt } from './transcript.mjs';
 
 export const PLUGIN_ID = 'constella-memory';
+
+// The most the server gives a person at session start. With no `limit`, a person gets only 20, but a user of an
+// outside app (`userId`) gets everything that applies.
+const PERSON_START_LIMIT = 100;
 
 const TEAM_ID_RE = /^(?:team:)?([A-Za-z0-9._-]{2,80})$/;
 const TOKENISH_RE = /\b(?:csk|cot|cps|cak_live|cak)_[A-Za-z0-9_-]+|Bearer\s+\S+/g;
@@ -372,8 +376,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     const recallArgs = {
       mode: 'start',
       scope: activeRecallScope(),
-      // 50 seats, not the server default 8: rules and pinned notes no longer crowd out the compact index.
-      limit: 50,
+      ...(config.userId ? {} : { limit: PERSON_START_LIMIT }),
       session_id: sessionId,
     };
     Object.assign(recallArgs, implicitRepo(detectedRepo));
