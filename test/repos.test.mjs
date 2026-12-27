@@ -22,7 +22,7 @@ import {
   repoTeams,
   scanChildren,
 } from '../scripts/lib/repos.mjs';
-import { FAKE_KEY, cleanEnv, contextOf, fakeApi, recallAnswer, removeDir, runHook, tempDir } from './helpers.mjs';
+import { FAKE_KEY, cleanEnv, fakeApiEnv, contextOf, fakeApi, recallAnswer, removeDir, runHook, tempDir } from './helpers.mjs';
 
 const cleanup = [];
 after(() => cleanup.forEach(removeDir));
@@ -51,7 +51,7 @@ function freshEnv(api = 'http://127.0.0.1:9', extra = {}) {
   const home = tempDir('constella-home-');
   const data = tempDir('constella-data-');
   cleanup.push(home, data);
-  return cleanEnv({
+  return fakeApiEnv({
     CONSTELLA_HOME: home,
     CLAUDE_PLUGIN_DATA: data,
     CLAUDE_PLUGIN_OPTION_API_KEY: FAKE_KEY,

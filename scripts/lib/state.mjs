@@ -10,6 +10,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { cloudSessionId } from './cloud-session.mjs';
+
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -248,7 +250,8 @@ export function saveState(state) {
  *   handle (`task_<24-hex>`) and never falls back to a shared branch or placeholder ID.
  */
 export function resolveSessionIdentity({ env, input = {}, host = 'agents' } = {}) {
-  const rawSid = normalizeSessionId(input && input.session_id);
+  // In the cloud a session goes by the id in its claude.ai link, as its conversation in Constella does.
+  const rawSid = normalizeSessionId(cloudSessionId(env) || (input && input.session_id));
   const subRaw = normalizeSessionId(
     (input && (input.subagent_id || input.agent_id || input.fork_id)) || '',
   );

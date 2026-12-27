@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 
-import { CLI, FAKE_KEY, cleanEnv, makeRepo, removeDir, run, tempDir } from './helpers.mjs';
+import { CLI, FAKE_KEY, fakeApiEnv, makeRepo, removeDir, run, tempDir } from './helpers.mjs';
 import { KEYS, fakeServer, fakeTerminal, job, sandbox } from './screen.mjs';
 import { COMMAND, VERSION } from '../scripts/lib/api.mjs';
 import { readCredentials, writeCredentials } from '../scripts/lib/credentials.mjs';
@@ -884,7 +884,7 @@ describe('guided sign-in (screen 3)', () => {
     const box = sandbox({ cursor: true });
     const term = fakeTerminal();
     try {
-      const env = box.env({ CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: FAKE_KEY });
+      const env = fakeApiEnv(box.env({ CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: FAKE_KEY }));
       assert.equal(await runSetup({ env, flags: { only: 'cursor' }, cliPath: CLI, input: term.input, output: term.output, cwd: box.dir }), 0);
       assert.match(term.screen(), /^◇ {2}Signed in$/m);
       assert.ok(!term.screen().includes('browser'));
@@ -984,7 +984,7 @@ describe('plain mode (AI agents, CI, --plain, no keyboard)', () => {
     const api = await fakeServer({});
     try {
       fs.symlinkSync(process.execPath, path.join(dir, 'node'));
-      const env = cleanEnv({ PATH: `${dir}:/usr/bin:/bin`, CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: FAKE_KEY });
+      const env = fakeApiEnv({ CONSTELLA_HOME: dir, PATH: `${dir}:/usr/bin:/bin`, CONSTELLA_API_URL: api.url, CONSTELLA_API_KEY: FAKE_KEY });
       const res = await run(CLI, ['doctor', '--repo', 'acme/api'], { env, cwd: dir });
       const lines = res.stdout.trim().split('\n');
       assert.equal(lines.length, 4);

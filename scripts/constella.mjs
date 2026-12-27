@@ -23,7 +23,7 @@
 import { implicitRepo } from '../opencode/relevance.mjs';
 import { fileURLToPath } from 'node:url';
 
-import { apiBase, apiKey, callCodeMap, callMeTeams, callTool, resolveRepoScope, saveTo } from './lib/api.mjs';
+import { apiCredentials, callCodeMap, callMeTeams, callTool, resolveRepoScope, saveTo } from './lib/api.mjs';
 import {
   extractL1Metadata,
   hasSuperagent,
@@ -71,7 +71,7 @@ const USAGE = `Constella memory from the command line.
 Options for all: --client <name> (default "agents"), --help.
 Ids may only use letters, digits and . _ : @ - (at most 128 characters).
 Needs a key: run "constella setup" once, or set CONSTELLA_API_KEY (Constella app: Settings > Developer).
-CONSTELLA_API_URL changes the server (default https://api.constella.app).
+For another server, unset CONSTELLA_API_KEY, set CONSTELLA_API_URL and run "constella setup" to sign in there.
 `;
 
 const FLAGS = new Set([
@@ -237,12 +237,11 @@ async function runTeam(parsed, env = process.env) {
     return 0;
   }
 
-  const key = apiKey(env);
+  const { key, base } = apiCredentials(env);
   if (!key) {
     print({ ok: false, error: 'No key found. Run "constella setup", or set CONSTELLA_API_KEY (Constella app: Settings > Developer).' });
     return 2;
   }
-  const base = apiBase(env);
   const client = flags.client || 'agents';
 
   if (sub === 'list') {
@@ -361,8 +360,7 @@ async function doctor(flags, env = process.env) {
   if (repo) say('ok', 'repo', `${repo}${found.branch ? ` (branch ${found.branch})` : ''}`);
   else say('FAIL', 'repo', 'this folder is not inside a git repo; run this inside your project, or pass --repo owner/name');
 
-  const key = apiKey(env);
-  const base = apiBase(env);
+  const { key, base } = apiCredentials(env);
   if (!key) {
     say('FAIL', 'key', 'no key found here; run "constella setup" (it signs you in once in the browser), or set CONSTELLA_API_KEY');
     say('skip', 'api', `${base} was not called, because there is no key`);
@@ -419,7 +417,7 @@ async function runMap(parsed, env = process.env) {
     return 0;
   }
   if (sub === 'sync') {
-    const key = apiKey(env);
+    const { key, base } = apiCredentials(env);
     if (!key) {
       print({ ok: false, error: 'No key found. Run "constella setup" first.' });
       return 2;
@@ -432,7 +430,7 @@ async function runMap(parsed, env = process.env) {
     const info = await repoInfo(parsed.flags);
     const resolved = resolveRepoScope({ env, repoConfig: info._config, detectedRepo: info.repo });
     const res = await callCodeMap({
-      base: apiBase(env),
+      base,
       key,
       client: 'superagent',
       method: 'POST',
@@ -485,7 +483,7 @@ async function main() {
     await runSignIn(process.env, { emailHint: parsed.flags.email || '' });
     return 0;
   }
-  const key = apiKey();
+  const { key, base } = apiCredentials();
   if (!key) {
     print({ ok: false, error: 'No key found. Run "constella setup", or set CONSTELLA_API_KEY (Constella app: Settings > Developer).' });
     return 2;
@@ -496,7 +494,7 @@ async function main() {
     return 2;
   }
   const res = await callTool({
-    base: apiBase(),
+    base,
     key,
     client: parsed.flags.client || 'agents',
     name: call.name,

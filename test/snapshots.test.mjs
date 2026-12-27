@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
-import { CLI, cleanEnv, fakeApi, FAKE_KEY, makeRepo, removeDir, run, tempDir } from './helpers.mjs';
+import { CLI, fakeApiEnv, fakeApi, FAKE_KEY, makeRepo, removeDir, run, tempDir } from './helpers.mjs';
 
 const session = '01987654-bbbb-cccc-dddd-eeeeeeeeeeee';
 const episode = '01234567-8888-9000-abcd-123456789abc';
@@ -33,7 +33,7 @@ async function setup(t, agent='codex') {
   const api = await fakeApi(req => ({status:200,body:req.url.endsWith('/coding-snapshots')
     ? {episode_id:episode,status:'queued',turn_count:req.body.turns.length,scope:'me'}
     : {episode_id:episode,status:req.url.endsWith('/share')?'shared':'revoked',team_id:req.body.team_id}}));
-  const env = cleanEnv({HOME:home, CODEX_HOME:home,CLAUDE_CONFIG_DIR:home,CONSTELLA_API_URL:api.url, CONSTELLA_API_KEY:FAKE_KEY,
+  const env = fakeApiEnv({CONSTELLA_HOME:home,HOME:home, CODEX_HOME:home,CLAUDE_CONFIG_DIR:home,CONSTELLA_API_URL:api.url, CONSTELLA_API_KEY:FAKE_KEY,
     ...(agent==='codex'?{CODEX_THREAD_ID:session}:{CLAUDE_SESSION_ID:session})});
   t.after(async()=>{await api.close();removeDir(home);});
   return {api,file,env,

@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { CLI, FAKE_KEY, cleanEnv, fakeApi, makeRepo, removeDir, run } from './helpers.mjs';
+import { CLI, FAKE_KEY, fakeApiEnv, fakeApi, makeRepo, removeDir, run } from './helpers.mjs';
 
 const cleanup = [];
 after(() => cleanup.forEach(removeDir));
@@ -14,7 +14,7 @@ before(() => {
 });
 
 function cli(api, args, { key = FAKE_KEY, cwd } = {}) {
-  return run(CLI, args, { env: cleanEnv({ CONSTELLA_API_URL: api.url || api, CONSTELLA_API_KEY: key || undefined }), cwd: cwd || repo.dir });
+  return run(CLI, args, { env: fakeApiEnv({ CONSTELLA_HOME: key ? repo.parent : undefined, CONSTELLA_API_URL: api.url || api, CONSTELLA_API_KEY: key || undefined }), cwd: cwd || repo.dir });
 }
 
 describe('constella CLI', () => {

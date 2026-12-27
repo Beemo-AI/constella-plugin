@@ -125,7 +125,7 @@ export function placeQuestion(repos) {
   const [here, ...others] = repos;
   const also = others.length ? ` This session also worked in ${others.slice(0, 5).join(', ')}: give one place object per repo it applies to.` : '';
   return (
-    'Not saved yet: this memory does not say where it applies, and a memory without that counts as true in every project. Save it again with a stable subject= (when grouping related facts) and places= set. ' +
+    'Not saved yet: this memory does not say where it applies, and a memory without that counts as true in every project. Save it again with subject= (the ONE thing it is about, by its own name) and places= set. ' +
     `Only true in one repo: places=[{"repo": "${here}"}], adding "path" (paired with "repo") and optional "function_name" only when the memory specifically applies to that folder, file, or function.${also} ` +
     'True everywhere, such as a global personal preference: places=[]. ' +
     'About something that is not a repo: name it, such as places=[{"kind": "client", "key": "<name>"}]. ' +

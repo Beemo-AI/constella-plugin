@@ -108,7 +108,7 @@ export default Plugin.define(
 | `token` | `CONSTELLA_SESSION_TOKEN` / `CONSTELLA_API_KEY` | `""` | Scoped `cps_` session token (Platform mode) or `csk_` key (personal mode). |
 | `userId` | `CONSTELLA_USER_ID` | `""` | External user id (`uid`) for Platform workspace & ingest routes. |
 | `workspaceId` | `CONSTELLA_WORKSPACE_ID` | `""` | Active workspace id (`ws_...`) for `scope: "workspace"` saves/recalls. |
-| `apiUrl` | `CONSTELLA_API_URL` | `https://api.constella.app` | Constella API base URL. |
+| `apiUrl` | `CONSTELLA_API_URL` | `https://api.constella.app` | For a custom server, sign in there with `constella setup` or pass `apiUrl` and its own `token` together in your private launcher. Environment tokens alone are for Constella production. |
 | `agent` | `CONSTELLA_AGENT` | `"opencode"` | Agent name recorded in actor provenance & `X-Constella-Client`. |
 | `recallMode` | `CONSTELLA_RECALL_MODE` | `"hybrid"` | `"hybrid"`, `"tools"`, or `"every_turn"`. |
 | `uploadMode` | `CONSTELLA_UPLOAD_MODE` | `"end"` | `"end"` (full transcript at close), `"incremental"` (`chunk_seq` on idle), or `"manual"`. |

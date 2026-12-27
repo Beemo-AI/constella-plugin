@@ -1,6 +1,6 @@
 {
   "name": "constella",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "One memory for all your coding agents. Set up Constella memory in Claude Code, Codex, Cursor and OpenCode with one command: npx constella",
   "type": "module",
   "license": "MIT",

@@ -205,14 +205,14 @@ function howToUse(
   if (teamBox) {
     const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
     return [
-      `How to use: recall more with memory_recall(context_repos=["${r}"], scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., subject="...", places=[{"repo": "${r}", "path": "...", "function_name": "..."}], to="${to}") (omit path/function_name when broader; places=[] for global preferences). Keep personal preferences and notes to self in to="me". ${userMemRule}`,
+      `How to use: recall more with memory_recall(context_repos=["${r}"], scope="${scope}", query="..."). Save shared codebase decisions/rules/lessons/facts with memory_add(..., subject="<the one thing it is about, zero qualifiers>", places=[{"repo": "${r}", "path": "...", "function_name": "..."}], to="${to}") (omit path/function_name when broader; places=[] for global preferences). Keep personal preferences and notes to self in to="me". ${userMemRule}`,
       `Before stopping or switching tools, save this session's personal handoff: memory_add(${hoArgs}, text="Goal / Done / Next / Open questions / Branch and key files", to="me") (keep one summary per session even if repos or branches change; when explicitly resuming a prior handoff from another tool, treat it as read-only background and save your own session handoff instead of replacing it; pass to="${to}" only if asked to share with the team).`,
       CODING_GUIDANCE,
       BUILD_DOCS_LINE,
     ].join('\n');
   }
   return [
-    `How to use: recall more with memory_recall(context_repos=["${r}"], query="..."). Save decisions with memory_add(kind="decision", subject="...", text="...", places=[{"repo": "${r}", "path": "...", "function_name": "..."}], to="${to}") (omit path/function_name when broader; places=[] for global preferences). ${userMemRule}`,
+    `How to use: recall more with memory_recall(context_repos=["${r}"], query="..."). Save decisions with memory_add(kind="decision", subject="<the one thing it is about, zero qualifiers>", text="...", places=[{"repo": "${r}", "path": "...", "function_name": "..."}], to="${to}") (omit path/function_name when broader; places=[] for global preferences). ${userMemRule}`,
     `Before stopping or switching tools, save this session's personal handoff: memory_add(${hoArgs}, text="Goal / Done / Next / Open questions / Branch and key files", to="${to}"). Keep one summary per session even if repos or branches change; when explicitly resuming a prior handoff from another tool, treat it as read-only background and start a distinct handoff for this session without modifying or replacing the old one.`,
     CODING_GUIDANCE,
     BUILD_DOCS_LINE,
@@ -411,7 +411,7 @@ export function noRepoStartBlock({
   const target = resolveHandoffTarget({ handoffId: customHandoffId, host, sessionId });
   const hoArgs = handoffArgsText({ ...target, repo: '<repo>' });
   const footer = [
-    `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(context_repos=[...], query="...") and that repo's scope. Save a decision about a repo with subject="..." and places=[{"repo": "<repo>", "path": "...", "function_name": "..."}] (omit path/function_name when broader; one place per repo for cross-repo contracts) and THAT repo's save target. Global preferences use places=[] and to="me". ${userMemRule}`,
+    `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(context_repos=[...], query="...") and that repo's scope. Save a decision about a repo with subject="<the one thing it is about, zero qualifiers>" and places=[{"repo": "<repo>", "path": "...", "function_name": "..."}] (omit path/function_name when broader; one place per repo for cross-repo contracts) and THAT repo's save target. Global preferences use places=[] and to="me". ${userMemRule}`,
     `Before stopping or switching tools, save one personal handoff for this session (listing each affected repo in places): memory_add(${hoArgs}, text="Goal / Done / Next / Open questions / Branch and key files", to="me").`,
     CODING_GUIDANCE,
     BUILD_DOCS_LINE,

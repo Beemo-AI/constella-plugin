@@ -283,6 +283,12 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     ...(ctx && typeof ctx.options === 'object' ? ctx.options : {}),
     ...(overrideOptions && typeof overrideOptions === 'object' ? overrideOptions : {}),
   };
+  // Keep a factory's credentials separate from project settings, even if one
+  // uses an alias such as api_url. A partial override cannot inherit its other half.
+  const authFields = ['token', 'sessionToken', 'apiKey', 'apiUrl', 'api_url'];
+  if (authFields.some((field) => overrideOptions?.[field] !== undefined)) {
+    for (const field of authFields) mergedOptions[field] = overrideOptions[field];
+  }
   const config = resolveConfig(mergedOptions, mergedOptions.env || process.env);
   const client = createClient(config);
   const transcripts = new TranscriptManager(client, config);
@@ -560,7 +566,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           type: 'object',
           properties: {
             text: { type: 'string', description: 'The clear, self-contained memory to save.' },
-            subject: { type: 'string', description: 'Short stable subject that groups related memories (e.g. "Constella memory grouping").' },
+            subject: { type: 'string', description: 'The ONE thing this memory is about, by its own name with zero qualifiers: "Osprey", never "Osprey Payments".' },
             title: { type: 'string', description: 'Short descriptive title.' },
             kind: {
               type: 'string',

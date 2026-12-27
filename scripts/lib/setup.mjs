@@ -19,12 +19,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { COMMAND, DEFAULT_API, VERSION, callMeTeams, callTool } from './api.mjs';
+import { COMMAND, DEFAULT_API, VERSION, callMeTeams, callTool, wantedBase } from './api.mjs';
+import { credentialsFor } from '../../opencode/servers.mjs';
 import { hasSuperagent } from './code-map.mjs';
 import { readCredentials, removeCredentials, sameServer, savedFor, writeCredentials } from './credentials.mjs';
 import { checkFiles, importAvailable, importFile, firstTopic, placeOf, plainImportLines } from './import.mjs';
 import { detectRepo, joinAcceptBody } from './repo.mjs';
-import { DESKTOP_APP_URL, WEB_APP_URL, clearSignIn, liveSignIn, openBrowser, readSignIn, startSignInHelper } from './signin.mjs';
+import { DESKTOP_APP_URL, WEB_APP_URL, clearSignIn, liveSignIn, mcpUrl, openBrowser, readSignIn, startSignInHelper } from './signin.mjs';
 import { clearTeamAccessDenied } from './state.mjs';
 import { MARKETPLACE_SOURCE, setUpClaudeCode, setUpCodeMapMcp, setUpCodex, setUpCursor, setUpOpenCode } from './tools.mjs';
 
@@ -35,6 +36,7 @@ export async function checkKey(base, key) {
   try {
     const res = await fetch(`${base}/platform/v1/me/tools`, {
       headers: { authorization: `Bearer ${key}`, accept: 'application/json', 'user-agent': `constella-agent-plugin/${VERSION}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(15000),
     });
     if (res.ok) return 'ok';
@@ -58,11 +60,6 @@ export function claudeCodeEmail(env = process.env) {
   return '';
 }
 
-/** CONSTELLA_API_URL with no trailing slash, or '' when the person did not set one. */
-function wantedBase(env) {
-  return String(env.CONSTELLA_API_URL || '').trim().replace(/\/+$/, '');
-}
-
 /**
  * A key that is already here: CONSTELLA_API_KEY (saved for later), else the key saved before. Returns
  *   { key, base, email, how }   a key the server accepts
@@ -74,7 +71,8 @@ export async function findSavedKey({ env = process.env } = {}) {
 
   const fromEnv = String(env.CONSTELLA_API_KEY || '').trim();
   if (fromEnv) {
-    const base = wanted || DEFAULT_API;
+    const { base, key } = credentialsFor(wanted, fromEnv, readCredentials(env));
+    if (!key) return { error: 'This server does not match CONSTELLA_API_KEY. Unset the key and sign in to the intended server.' };
     const state = await checkKey(base, fromEnv);
     if (state === 'refused') return { error: `${base} did not accept the key in CONSTELLA_API_KEY. Make a new one (Constella app: Settings > Developer), or unset it to sign in in the browser.` };
     if (state === 'unreachable') return { error: `${base} could not be reached. A sandbox with no network also causes this.` };
@@ -182,7 +180,11 @@ export function onlyFrom(flags) {
  * { state, text, short?, todo? } and never rejects.
  */
 export function toolSteps({ env, found }) {
-  const mcp = String(env.CONSTELLA_MCP_URL || '').trim() || `${found.base}/mcp`;
+  const mcp = mcpUrl(found.base, env);
+  if (!mcp) {
+    const refused = async () => ({ state: 'FAIL', text: 'CONSTELLA_MCP_URL must point to the server you signed in to.' });
+    return TOOLS.map(([name]) => [name, refused]);
+  }
   // The tools below run as their own programs: tell them which server, never the key.
   const toolEnv = { ...env };
   if (!sameServer(found.base, DEFAULT_API)) toolEnv.CONSTELLA_API_URL = found.base;

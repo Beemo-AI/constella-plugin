@@ -16,23 +16,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { credentialsFor, DEFAULT_API as DEFAULT_API_URL, sameServer } from './servers.mjs';
+
 export const PLUGIN_VERSION = '0.2.0';
-export const DEFAULT_API_URL = 'https://api.constella.app';
-const PRODUCTION_HOSTS = new Set(['api.constella.app', 'fastfind.app', 'www.fastfind.app']);
-
-function hostOf(url) {
-  try {
-    return new URL(String(url)).host.toLowerCase();
-  } catch {
-    return '';
-  }
-}
-
-function sameServer(a, b) {
-  const [x, y] = [hostOf(a), hostOf(b)];
-  if (!x || !y) return false;
-  return x === y || (PRODUCTION_HOSTS.has(x) && PRODUCTION_HOSTS.has(y));
-}
+export { DEFAULT_API_URL };
 
 /**
  * Read personal key saved by `constella setup` (~/.constella/credentials.json), ONLY when its
@@ -45,7 +32,7 @@ export function readSavedCredentials(wantedBase = '', env = process.env) {
     const apiKey = typeof raw?.api_key === 'string' ? raw.api_key.trim() : '';
     const apiUrl = typeof raw?.api_url === 'string' ? raw.api_url.trim().replace(/\/+$/, '') : '';
     if (!apiKey || !apiUrl) return null;
-    if (wantedBase && !sameServer(wantedBase, apiUrl)) return null;
+    if (!sameServer(wantedBase || apiUrl, apiUrl)) return null;
     return { apiKey, apiUrl };
   } catch {
     return null;
@@ -72,23 +59,22 @@ export function resolveConfig(options = {}, env = process.env) {
   const opt = options && typeof options === 'object' ? options : {};
   const userId = String(opt.userId || opt.user_id || env.CONSTELLA_USER_ID || '').trim();
   const workspaceId = String(opt.workspaceId || opt.workspace_id || env.CONSTELLA_WORKSPACE_ID || '').trim();
-  const explicitBase = String(opt.apiUrl || opt.api_url || env.CONSTELLA_API_URL || '').trim().replace(/\/+$/, '');
-  let token = String(
-    opt.token || opt.sessionToken || opt.apiKey ||
-    env.CONSTELLA_SESSION_TOKEN || env.CONSTELLA_TOKEN || env.CONSTELLA_API_KEY || ''
-  ).trim();
-  let apiUrl = normalizeBaseUrl(explicitBase || DEFAULT_API_URL);
-
-  // Personal mode fallback: read `~/.constella/credentials.json` saved by `constella setup`,
-  // strictly for personal mode (never send a personal `csk_` key to Platform `/users/{uid}` routes,
-  // and never send a saved key to a different server).
-  if (!token && !userId) {
-    const saved = readSavedCredentials(explicitBase, env);
-    if (saved) {
-      token = saved.apiKey;
-      if (!explicitBase) apiUrl = normalizeBaseUrl(saved.apiUrl);
-    }
+  const optionBase = String(opt.apiUrl || opt.api_url || '').trim().replace(/\/+$/, '');
+  const wanted = optionBase || String(env.CONSTELLA_API_URL || '').trim();
+  const optionKey = String(opt.token || opt.sessionToken || opt.apiKey || '').trim();
+  const inherited = [env.CONSTELLA_SESSION_TOKEN, env.CONSTELLA_TOKEN, env.CONSTELLA_API_KEY].map((v) => String(v || '').trim());
+  const supplied = optionKey || inherited.find(Boolean);
+  const saved = readSavedCredentials('', env);
+  // Self-hosted clients may configure their own pair. Repeating an inherited
+  // or saved key in options must not bind it to a different origin.
+  let binding = null;
+  if (saved && !userId) binding = { api_key: saved.apiKey, api_url: saved.apiUrl };
+  if (optionKey && optionBase && optionKey !== saved?.apiKey && !inherited.includes(optionKey)) {
+    binding = { api_key: optionKey, api_url: optionBase };
   }
+  const { key, base: apiUrl } = credentialsFor(wanted ? normalizeBaseUrl(wanted) : '', supplied, binding);
+  // A personal key saved by setup never belongs on a Platform user's routes.
+  const token = userId && key === saved?.apiKey ? '' : key;
 
   const agent = normalizeClient(opt.agent || opt.client || env.CONSTELLA_AGENT || 'opencode');
 
@@ -176,7 +162,7 @@ async function requestJson(config, { method, path, body, timeoutMs }) {
       'x-constella-client': config.agent,
       'user-agent': `constella-opencode-plugin/${PLUGIN_VERSION}`,
     };
-    const init = { method, headers, signal: controller.signal };
+    const init = { method, headers, redirect: 'error', signal: controller.signal };
     if (body !== undefined) {
       headers['content-type'] = 'application/json';
       init.body = JSON.stringify(body);

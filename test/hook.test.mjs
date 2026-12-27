@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import {
   FAKE_KEY,
-  cleanEnv,
+  fakeApiEnv,
   contextOf,
   deadUrl,
   fakeApi,
@@ -47,7 +47,8 @@ function ccInput(event, extra = {}) {
 function envFor(api, { key = FAKE_KEY, data, debug = false, extra = {} } = {}) {
   const dataDir = data || tempDir('constella-data-');
   if (!data) cleanup.push(dataDir);
-  return cleanEnv({
+  return fakeApiEnv({
+    CONSTELLA_HOME: dataDir,
     CONSTELLA_API_URL: api,
     CLAUDE_PLUGIN_OPTION_API_KEY: key || undefined,
     CLAUDE_PLUGIN_DATA: dataDir,
