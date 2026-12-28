@@ -42,6 +42,16 @@ test('parseJsonc', async (t) => {
     assert.deepEqual(parseJsonc('{ "a": [1, /* last */ ], "b": 2, // end\n }'), { a: [1], b: 2 });
   });
 
+  await t.test('treats block comments as whitespace instead of joining JSON tokens', () => {
+    assert.throws(() => parseJsonc('{ "a": 1/* comment */2 }'), SyntaxError);
+    assert.throws(() => parseJsonc('{ "a": tr/* comment */ue }'), SyntaxError);
+    assert.deepEqual(parseJsonc('{ "a": /* before */ 1 /* after */, "b": [/* first */ 2,] }'), { a: 1, b: [2] });
+  });
+
+  await t.test('refuses an unterminated block comment after otherwise valid JSON', () => {
+    assert.throws(() => parseJsonc('{ "a": 1 } /* never closed'), SyntaxError);
+  });
+
   await t.test('still refuses text that is not JSON', () => {
     assert.throws(() => parseJsonc('{ "a": "never closed, ] }'), SyntaxError);
     assert.throws(() => parseJsonc('{ "a": 1,, }'), SyntaxError);
@@ -55,6 +65,15 @@ test('setup and the OpenCode config file', async (t) => {
   fs.mkdirSync(opencodeHome, { recursive: true });
   const file = path.join(opencodeHome, 'opencode.jsonc');
   const env = cleanEnv({ CONSTELLA_HOME: path.join(dir, 'constella'), CONSTELLA_OPENCODE_HOME: opencodeHome });
+
+  await t.test('leaves malformed block-comment configs byte-identical', async () => {
+    for (const malformed of ['{ "value": 1/* bad */2 }', '{} /* never closed']) {
+      fs.writeFileSync(file, malformed);
+      const result = await setUpOpenCode({ env });
+      assert.equal(result.state, 'FAIL');
+      assert.equal(fs.readFileSync(file, 'utf8'), malformed);
+    }
+  });
 
   await t.test('keeps string values as they were when it adds the plugin', async () => {
     fs.writeFileSync(file, `{
