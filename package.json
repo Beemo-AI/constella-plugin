@@ -42,6 +42,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "test:live": "node --test test/read-paths.live.mjs",
     "vendor": "node dev/vendor.mjs",
     "preview": "node dev/preview.mjs"
   }
