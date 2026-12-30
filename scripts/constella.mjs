@@ -11,6 +11,7 @@
 //   constella where                                   repo, branch and the ready-made handoff id (no key needed)
 //   constella doctor                                  setup check: one ok / FAIL / skip line each for node, repo, key, api
 //   constella recall  [--repo r] [--query q] [--files a,b] [--limit n]
+//   constella recall  --book "Security review" [--query q]
 //   constella add     --text "..." [--kind k] [--id i] [--repo r] [--path p] [--replaces id] [--to me] [--title t]
 //   constella forget  --id <id> [--to me|team:<id>] [--because "..."]
 //   constella handoff --text "..." [--repo r] [--branch b] [--replaces id] [--to me]
@@ -53,6 +54,7 @@ const USAGE = `Constella memory from the command line.
   constella where   (prints this folder's repo, branch, handoff id and .constella.json binding; needs no key)
   constella doctor  (checks the setup: node, repo, key, api; plain lines, not JSON; exit 1 if one fails)
   constella recall  [--repo owner/name | --context-repos org/api,org/web] [--query "..."] [--files a.ts,b.ts] [--session-id sid] [--scope me|me+team:<id>|all] [--limit 8]
+  constella recall  --book "Security review" [--query "..."] [--limit 100]
   constella read    --id <entry_id|handoff_ref> [--scope all|me|team:<id>]
   constella add     --text "..." [--kind rule|decision|preference|lesson|fact|todo|question] [--id slug]
                     [--repo owner/name] [--path src/x.ts] [--replaces <id>] [--to me|team:<id>] [--title "..."]
@@ -77,7 +79,7 @@ For another server, unset CONSTELLA_API_KEY, set CONSTELLA_API_URL and run "cons
 const FLAGS = new Set([
   'repo', 'branch', 'query', 'files', 'limit', 'text', 'kind', 'id', 'path', 'replaces', 'to', 'title', 'because',
   'client', 'wait', 'email', 'only', 'no-open', 'join', 'scope', 'team', 'team-name', 'name', 'save-to',
-  'write-config', 'file', 'plain', 'context-repos', 'session-id',
+  'write-config', 'file', 'plain', 'context-repos', 'session-id', 'book',
 ]);
 const SWITCHES = new Set(['no-open', 'write-config', 'plain']); // flags that take no value
 
@@ -152,6 +154,16 @@ async function repoInfo(flags, env = process.env) {
  */
 async function buildCall(parsed, env = process.env) {
   const { command, flags } = parsed;
+  if (command === 'recall' && 'book' in flags) {
+    const book = String(flags.book || '').trim();
+    if (!book) return { error: '--book needs the name of a book' };
+    // A book is picked by name, wherever the session runs, so no repo or team goes along.
+    const args = { book };
+    if (flags.query) args.query = flags.query;
+    if (flags.limit) args.limit = Math.max(1, Math.min(100, Number(flags.limit) || 100));
+    if (flags.scope) args.scope = flags.scope;
+    return { name: 'memory_recall', args };
+  }
   if (command === 'recall') {
     const info = await repoInfo(flags, env);
     const resolved = resolveRepoScope({ env, repoConfig: info._config, detectedRepo: info.repo });

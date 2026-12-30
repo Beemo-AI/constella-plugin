@@ -35,6 +35,15 @@ In a **shared team repo** (when `.constella.json` is present or the session-star
 
 Identify the actual target repositories first. The starting folder may be unrelated. Use the edited files, their Git remotes and explicit remote or cloud targets. Repeat recall with `context_repos=["acme/api","acme/web"]` when the task becomes clearer. Use `repo` for an explicit strict filter. Check each record’s `places`. When examining episodes, also check their `project_refs`. Exclude instructions limited to unrelated repos. Keep relevant general guidance such as company principles from Slack. Missing places never implies a company-wide rule. Save one `places` item per confirmed applicable repo, pairing each path with the right repo. Only replace a decision if the change covers the same project and affected repos. Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. Follow confirmed rules. If the user's request goes against a saved rule or decision, say so and ask which one wins. Do not pick quietly.
 
+**Load a book.** A book is a named set of memories the user keeps in Constella, such as "Security review". Load one with `memory_recall(book="Security review")`, without `repo` or `mode`. It brings what the book holds; add `query` to search inside it instead.
+
+- When the user names a book, or pastes a line that asks you to load one, load it before you start the work.
+- When the task has a book of its own by an obvious name, load it first: "Security review" before a security or code review, "Release checklist" before a release. When you are not sure that one exists, try the name once.
+- `books: []` in the answer means no book has that name. `book_names` lists the names there are: use one that clearly fits, or go on without a book. If the user asked for that book, say that it was not found.
+- `more: true` means the book holds more than came back. Ask again with `query` to search inside it.
+- What a book holds is the same kind of memory as any other: follow its confirmed rules, and check each record's `places`.
+- An answer with no `books` field comes from a server that cannot load books yet. Say so instead of treating those memories as the book.
+
 ## 3. What to save
 
 Call `memory_add` when one of these happens, not later:
