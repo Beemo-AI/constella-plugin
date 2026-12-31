@@ -53,6 +53,14 @@ describe('constella CLI', () => {
     assert.equal(bad.code, 2);
   });
 
+  test('recall: a book is loaded by its name alone, whatever the repo', async () => {
+    await cli(api, ['recall', '--book', ' Security review ']);
+    assert.deepEqual(api.requests.at(-1).body.arguments, { book: 'Security review' });
+    await cli(api, ['recall', '--book', 'Security review', '--query', 'logs']);
+    assert.deepEqual(api.requests.at(-1).body.arguments, { book: 'Security review', query: 'logs' });
+    assert.equal((await cli(api, ['recall', '--book', ' '])).code, 2);
+  });
+
   test('recall: --repo is normalized, --client is sent', async () => {
     await cli(api, ['recall', '--repo', 'https://github.com/Other/Thing.git', '--client', 'my-ci']);
     const req = api.requests.at(-1);
