@@ -12,8 +12,6 @@ Shared workspace + private personal memory for **OpenCode v2** (`@opencode/plugi
   - `constella_fetch` — read the full text of any shortened memory by `id`.
   - `constella_save` — save a durable rule, decision, preference, lesson, fact, or handoff (`scope="me"` default; `scope="workspace"` only when intentionally sharing with the team). Stamps `agent: "opencode"`, `session_id`, and code or non-code `places`.
   - `constella_forget` — remove a personal memory or retire a workspace memory by `id`.
-  - `constella_conflicts` — check the two options for one open conflict in its exact personal or team scope.
-  - `constella_resolve` — apply your choice after you pick an option. The tool needs a current choice token and explicit confirmation.
   - `constella_upload_session` — scrub and upload the current session transcript to the member's private box on demand.
 - **Private transcript ingest (`uploadMode`):**
   - `"end"` *(default, recommended)*: uploads the **full scrubbed transcript once** when the session closes (`session.deleted` / `session.closed`). Produces the cleanest extraction and contradiction resolution because Constella's Brain sees the full conversation arc.

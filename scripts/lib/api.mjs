@@ -96,7 +96,7 @@ function signIn(key) {
  *   error   'timeout', 'bad_json' or a network error message
  * The key is only ever placed in the Authorization header; it is never part of the return value.
  */
-export async function callTool({ base, key, client, name, args, approved, timeoutMs = 10000 }) {
+export async function callTool({ base, key, client, name, args, timeoutMs = 10000 }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, Math.floor(timeoutMs)));
   try {
@@ -110,7 +110,7 @@ export async function callTool({ base, key, client, name, args, approved, timeou
         'x-constella-client': clientName(client),
         'user-agent': `constella-agent-plugin/${VERSION}`,
       },
-      body: JSON.stringify({ arguments: args || {}, ...(approved === true ? { approved: true } : {}) }),
+      body: JSON.stringify({ arguments: args || {} }),
       signal: controller.signal,
     });
     const text = await response.text();

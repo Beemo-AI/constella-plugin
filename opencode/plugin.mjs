@@ -16,8 +16,8 @@
 //   `uploadMode="incremental"` for multi-hour sessions (`chunk_seq: 1, 2, ...` on `session.idle`).
 //   Pass `beforeUpload(payload)` to run a custom PII/secret scrubber before anything leaves OpenCode.
 
+import { toolFeedback } from './feedback.mjs';
 import { implicitRepo } from './relevance.mjs';
-import { conflictCall, conflictHints, toolFeedback } from './conflicts.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -322,7 +322,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     return { ...config, workspaceId: '', defaultRecallScope: 'me' };
   }
 
-  /** @type {Map<string, { text: string, shownIds: Set<string>, lastPrompt: string, pendingNotes: string[], seenFolders: Set<string>, handoffId: string }>} */
+  /** @type {Map<string, { text: string, shownIds: Set<string>, lastPrompt: string, pendingFileNotes: string[], seenFolders: Set<string>, handoffId: string }>} */
   const sessionState = new Map();
   // Unique per-instance opaque session handle so missing or `"default"` session IDs never collide across sessions.
   const instanceSessionHandle = `oc_${randomBytes(12).toString('hex')}`;
@@ -339,37 +339,13 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
         text: '',
         shownIds: new Set(),
         lastPrompt: '',
-        pendingNotes: [],
+        pendingFileNotes: [],
         seenFolders: new Set(),
         handoffId: opencodeHandoffId(config.agent || 'opencode', sid, reliable),
       };
       sessionState.set(sid, st);
     }
     return st;
-  }
-
-  function activeConflictScope() {
-    const team = normalizeTeamBox(activeConfig().workspaceId);
-    return team ? `me+${team}` : 'me';
-  }
-
-  function memoryOutput(result, args, st, write = false) {
-    const agentHint = toolFeedback(result, {
-      args, write, seen: st.shownIds, prefix: 'constella', activeScope: activeConflictScope(),
-    });
-    return { content: JSON.stringify({ ok: true, ...result, ...(agentHint ? { agent_hint: agentHint } : {}) }, null, 2) };
-  }
-
-  // Keep transient conflicts out of the static prompt, which is replayed on every turn.
-  function queueConflicts(st, result) {
-    if (!Array.isArray(result?.sources)) return;
-    const hints = conflictHints(result.sources, {
-      prefix: 'constella', repos: [detectedRepo], allowedScope: activeConflictScope(), seen: st.shownIds,
-    });
-    for (const { key, text } of hints) {
-      st.shownIds.add(key);
-      st.pendingNotes.push(text);
-    }
   }
 
   async function callStartRecall(args, timeoutMs) {
@@ -445,7 +421,6 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     });
     st.text = formatted.text;
     st.shownIds = formatted.shownIds;
-    queueConflicts(st, res.result);
     opencodeDebugLog(mergedOptions.env || process.env, {
       mode: 'start',
       outcome: 'ok',
@@ -525,7 +500,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           for (const src of res.result?.sources || []) {
             if (src && src.id) st.shownIds.add(String(src.id));
           }
-          return memoryOutput(res.result, args, st);
+          return { content: JSON.stringify({ ok: true, ...res.result }, null, 2) };
         },
       });
 
@@ -540,7 +515,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           required: ['id'],
           additionalProperties: false,
         },
-        async execute(input, toolCtx) {
+        async execute(input) {
           const res = await client.callTool('notes_read', { id: String(input?.id || '').trim() });
           if (!res.ok) {
             return {
@@ -550,8 +525,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
               }),
             };
           }
-          const { sid, reliable } = resolveSid(toolCtx);
-          return memoryOutput(res.result, {}, getSession(sid, reliable));
+          return { content: JSON.stringify({ ok: true, ...res.result }, null, 2) };
         },
       });
 
@@ -572,7 +546,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           required: ['id'],
           additionalProperties: false,
         },
-        async execute(input, toolCtx) {
+        async execute(input) {
           const args = { entry_id: String(input?.id || '').trim() };
           if (input?.scope) args.scope = resolveRecallScope(input.scope, activeConfig());
           const res = await client.callTool('memory_read', args);
@@ -584,8 +558,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
               }),
             };
           }
-          const { sid, reliable } = resolveSid(toolCtx);
-          return memoryOutput(res.result, args, getSession(sid, reliable));
+          return { content: JSON.stringify({ ok: true, ...res.result }, null, 2) };
         },
       });
 
@@ -659,44 +632,10 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
               }),
             };
           }
-          return memoryOutput(res.result, args, st, true);
+          const agentHint = toolFeedback(res.result, { args });
+          return { content: JSON.stringify({ ok: true, ...res.result, ...(agentHint ? { agent_hint: agentHint } : {}) }, null, 2) };
         },
       });
-
-      for (const command of ['conflicts', 'resolve']) {
-        const resolve = command === 'resolve';
-        tools.add({
-          name: `constella_${command}`,
-          description: resolve
-            ? 'Resolve a Constella conflict only after the user picks a side. Use the exact scope, id and choice token from constella_conflicts. If stale, show the new options and ask again.'
-            : 'Check both sides of one open conflict by id. Omit the id only when explicitly asked to list conflicts. Show the two options in plain words and ask which to keep.',
-          input: {
-            type: 'object',
-            properties: {
-              scope: { type: 'string', description: 'The exact conflict_scope, me or team:<id>. Never infer from the save target.' },
-              conflict_id: { type: 'string', description: 'The dispute_id or conflict_id on the open conflict.' },
-              ...(resolve ? {
-                resolution: { type: 'string', enum: ['keep_held', 'adopt_competing'] },
-                choice_token: { type: 'string' },
-                confirm: { type: 'boolean', description: 'True only when the user has clearly picked the displayed option.' },
-              } : {}),
-            },
-            required: resolve ? ['scope', 'conflict_id', 'resolution', 'choice_token', 'confirm'] : ['scope'],
-            additionalProperties: false,
-          },
-          async execute(input) {
-            const call = conflictCall(command, input);
-            const error = (message) => ({ content: JSON.stringify({ ok: false, error: message }) });
-            if (call.error) return error(call.error);
-            if (call.args.scope !== 'me' && call.args.scope !== normalizeTeamBox(activeConfig().workspaceId)) {
-              return error('This conflict is outside the active workspace.');
-            }
-            const res = await client.callTool(call.name, call.args, { approved: call.approved });
-            if (!res.ok) return error(res.message || res.code || res.error || `HTTP ${res.status}`);
-            return { content: JSON.stringify(res.result) };
-          },
-        });
-      }
 
       tools.add({
         name: 'constella_forget',
@@ -793,6 +732,13 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       const st = await ensureStartBlock(sid, reliable);
       pushSystemText(event, st.text);
 
+      // Flush any file-edit recall notes queued before an edit in a coding repo.
+      if (st.pendingFileNotes.length) {
+        for (const note of st.pendingFileNotes.splice(0, st.pendingFileNotes.length)) {
+          pushSystemText(event, note);
+        }
+      }
+
       // Optional forced per-turn semantic recall when `recallMode === "every_turn"`.
       if (config.recallMode === 'every_turn' && config.token && Array.isArray(event?.messages)) {
         const prompt = latestUserPrompt(event.messages);
@@ -808,7 +754,6 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
 
           const res = await client.callTool('memory_recall', args, { timeoutMs: config.startTimeoutMs });
           if (res.ok && res.result) {
-            queueConflicts(st, res.result);
             const turnBlock = formatTurnRecallBlock(res.result, {
               skipIds: st.shownIds,
               label: 'Memories relevant to this turn',
@@ -820,8 +765,6 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
           }
         }
       }
-      // File recalls and conflict notices appear once, after the cached prefix.
-      for (const note of st.pendingNotes.splice(0)) pushSystemText(event, note);
     });
   }
 
@@ -854,14 +797,13 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
         1500,
       );
       if (res.ok && res.result) {
-        queueConflicts(st, res.result);
         const block = formatTurnRecallBlock(res.result, {
           skipIds: st.shownIds,
           label: `Memories for ${folder}`,
         });
         if (block.text) {
           for (const id of block.addedIds) st.shownIds.add(id);
-          st.pendingNotes.push(block.text);
+          st.pendingFileNotes.push(block.text);
         }
       }
     });

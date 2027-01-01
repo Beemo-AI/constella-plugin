@@ -7,7 +7,6 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import {
   FAKE_KEY,
-  ROOT,
   fakeApiEnv,
   contextOf,
   deadUrl,
@@ -73,34 +72,11 @@ function assertQuiet(res) {
   assert.equal(res.stderr, '', 'nothing on stderr');
 }
 
-test('a later file hook can report a new conflict once without repeating the recalled text', async () => {
-  const api = await fakeApi(req => recallAnswer([{
-    id: 'm1', tier: 'file', scope_kind: 'personal', text: 'Use pnpm.',
-    ...(req.body.arguments.files ? { open_disputes: [{dispute_id: 'd1', status: 'open'}] } : {}),
-  }]));
-  try {
-    const start = ccInput('SessionStart');
-    const env = envFor(api.url);
-    const first = await runHook('start', start, env);
-    assert.match(contextOf(first.stdout), /Use pnpm/);
-    const edit = folder => runHook('file', {
-      ...start, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: path.join(repo.dir, 'src', folder, 'a.ts') },
-    }, env);
-    const report = contextOf((await edit('api')).stdout);
-    assert.match(report, /Found conflict .*memory_conflicts\(scope="me", conflict_id="d1"\)/);
-    assert.doesNotMatch(report, /Use pnpm/);
-    assert.equal((await edit('ui')).stdout, '');
-    assert.ok(api.requests.every(req => req.url.endsWith('memory_recall')));
-  } finally {
-    await api.close();
-  }
-});
-
 test('Claude and Codex post-save hooks handle MCP replies without exposing memory text or asking on queued or close-only results', async () => {
   const api = await fakeApi();
   try {
     const env = envFor(api.url);
-    const saved = { scope: 'me', status: 'saved', commit_status: 'applied', open_disputes: [{dispute_id: 'd2', status: 'open', reason: 'private reason'}] };
+    const saved = { scope: 'me', status: 'saved', commit_status: 'applied' };
     const hook = async (tool_response, extra = {}) => {
       const result = await runHook('postsave', ccInput('PostToolUse', {
         tool_name: 'mcp__plugin_constella_constella__memory_add', tool_input: { to: 'me', text: 'private text' }, tool_response, ...extra,
@@ -114,11 +90,9 @@ test('Claude and Codex post-save hooks handle MCP replies without exposing memor
     assert.equal(claude, codex);
     assert.equal(await hook({ structuredContent: { result: saved }, isError: false }), claude);
     assert.match(claude, /Saved decision to Constella/);
-    assert.match(claude, /memory_conflicts\(scope="me", conflict_id="d2"\)/);
-    assert.doesNotMatch(claude, /private reason|private text/);
+    assert.doesNotMatch(claude, /private text/);
     assert.match(await hook({ id: 'legacy', updated: false, app: 'codex' }), /Saved decision to Constella/);
     const pending = await hook({ ...saved, status: 'to_confirm', commit_status: 'pending' });
-    assert.match(pending, /Found conflict/);
     assert.doesNotMatch(pending, /Saved /);
     for (const empty of [
       { id: 'x' }, { id: 'x', close: [{ id: 'd1' }] }, { id: 'x', status: 'to_confirm' }, { id: 'x', commit_status: 'queued' },
@@ -128,24 +102,6 @@ test('Claude and Codex post-save hooks handle MCP replies without exposing memor
   } finally {
     await api.close();
   }
-});
-
-test('both hook manifests route direct MCP reads to a one-time scoped conflict check', async () => {
-  for (const manifest of ['hooks/hooks.json', 'codex/hooks.json']) {
-    const { hooks } = JSON.parse(fs.readFileSync(path.join(ROOT, manifest), 'utf8'));
-    for (const [tool, mode] of [['memory_read', 'postread'], ['memory_recall', 'postread'], ['notes_read', 'postread'], ['memory_add', 'postsave']]) {
-      const hook = hooks.PostToolUse.find(h => new RegExp(h.matcher).test('mcp__plugin_constella_constella__' + tool));
-      assert.ok(hook.hooks[0].command.includes('constella-hook.mjs" ' + mode));
-    }
-  }
-  const env = envFor(await deadUrl());
-  const item = { scopeKind: 'team', conflict_scope: 'team:lab', openDisputes: [{ disputeId: 'd3', status: 'open' }] };
-  const read = ccInput('PostToolUse', { tool_name: 'mcp__constella__memory_read', tool_input: { scope: 'team:lab' }, tool_response: { result: item } });
-  const first = await runHook('postread', read, env);
-  assert.match(contextOf(first.stdout), /memory_conflicts\(scope="team:lab", conflict_id="d3"\)/);
-  assert.equal((await runHook('postread', read, env)).stdout, '');
-  const note = { ...read, session_id: read.session_id + '-note', tool_name: 'mcp__constella__notes_read', tool_response: { metadata: item } };
-  assert.match(contextOf((await runHook('postread', note, env)).stdout), /Found conflict/);
 });
 
 describe('start (SessionStart)', () => {

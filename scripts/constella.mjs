@@ -22,7 +22,6 @@
 // waiting for the browser sign-in (run it again). The key is never printed.
 
 import { implicitRepo } from '../opencode/relevance.mjs';
-import { conflictCall } from '../opencode/conflicts.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { apiCredentials, callCodeMap, callMeTeams, callTool, resolveRepoScope, saveTo } from './lib/api.mjs';
@@ -57,9 +56,6 @@ const USAGE = `Constella memory from the command line.
   constella recall  [--repo owner/name | --context-repos org/api,org/web] [--query "..."] [--files a.ts,b.ts] [--session-id sid] [--scope me|me+team:<id>|all] [--limit 8]
   constella recall  --book "Security review" [--query "..."] [--limit 100]
   constella read    --id <entry_id|handoff_ref> [--scope all|me|team:<id>]
-  constella conflicts --scope me|team:<id> [--conflict-id <id>] (omit the id only if asked to list conflicts)
-  constella resolve --scope me|team:<id> --conflict-id <id> --resolution keep_held|adopt_competing
-                    --choice-token <token> --confirm (only after the user picks one of the options)
   constella add     --text "..." [--kind rule|decision|preference|lesson|fact|todo|question] [--id slug]
                     [--repo owner/name] [--path src/x.ts] [--replaces <id>] [--to me|team:<id>] [--title "..."]
   constella forget  --id <id> [--to me|team:<id>] [--because "..."]
@@ -84,9 +80,8 @@ const FLAGS = new Set([
   'repo', 'branch', 'query', 'files', 'limit', 'text', 'kind', 'id', 'path', 'replaces', 'to', 'title', 'because',
   'client', 'wait', 'email', 'only', 'no-open', 'join', 'scope', 'team', 'team-name', 'name', 'save-to',
   'write-config', 'file', 'plain', 'context-repos', 'session-id', 'book',
-  'conflict-id', 'choice-token', 'resolution', 'confirm',
 ]);
-const SWITCHES = new Set(['no-open', 'write-config', 'plain', 'confirm']); // flags that take no value
+const SWITCHES = new Set(['no-open', 'write-config', 'plain']); // flags that take no value
 
 /** Split argv into a command, optional positional args (for `team`), and --flag values. */
 function parseArgs(argv) {
@@ -103,10 +98,6 @@ function parseArgs(argv) {
         return out;
       }
       if (SWITCHES.has(name)) {
-        if (name === 'confirm' && eq > 0) {
-          out.error = 'Use --confirm only after the user picks one of the options.';
-          return out;
-        }
         out.flags[name] = true;
       } else if (eq > 0) {
         out.flags[name] = arg.slice(eq + 1);
@@ -163,15 +154,6 @@ async function repoInfo(flags, env = process.env) {
  */
 async function buildCall(parsed, env = process.env) {
   const { command, flags } = parsed;
-  if (command === 'conflicts' || command === 'resolve') {
-    return conflictCall(command, {
-      scope: flags.scope,
-      conflict_id: flags['conflict-id'],
-      resolution: flags.resolution,
-      choice_token: flags['choice-token'],
-      confirm: flags.confirm,
-    });
-  }
   if (command === 'recall' && 'book' in flags) {
     const book = String(flags.book || '').trim();
     if (!book) return { error: '--book needs the name of a book' };
@@ -529,7 +511,6 @@ async function main() {
     client: parsed.flags.client || 'agents',
     name: call.name,
     args: call.args,
-    approved: call.approved,
     timeoutMs: 30000,
   });
   if (res.ok) {

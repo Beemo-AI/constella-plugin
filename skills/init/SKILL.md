@@ -91,6 +91,6 @@ Do these steps in order.
 
    Leave out `path` when it is about the whole repo. Ids start with `init:`. An id may only use letters, digits and `. _ : @ -` (at most 128 characters), so write the slug like `init:migrations-only`.
 
-6. Count only confirmed saves. Use one line such as “Saved 3 rules to Constella.” Report failed or pending saves separately. Follow the memory skill for open conflicts.
+6. Count only confirmed saves. Use one line such as “Saved 3 rules to Constella.” Report failed or pending saves separately.
 
 Never upload whole files or long passages. Save short sentences only. Never save secrets.
