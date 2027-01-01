@@ -36,6 +36,16 @@
     ],
     "PostToolUse": [
       {
+        "matcher": "mcp__.*[Cc]onstella.*__(memory_(recall|read)|notes_read)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/ABSOLUTE/PATH/TO/constella-plugin/scripts/constella-hook.mjs\" postread --client codex",
+            "timeout": 2
+          }
+        ]
+      },
+      {
         "matcher": "mcp__.*[Cc]onstella.*__memory_add",
         "hooks": [
           {

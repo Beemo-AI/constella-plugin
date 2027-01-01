@@ -6,6 +6,7 @@ One memory for all your AI coding tools.
 - When a session starts, the AI sees the rules, the decisions for the repo you are in, and this session's own handoff (or a pick list of recent personal handoffs on a new session, without auto-loading another session's work).
 - Before the AI edits a folder for the first time, it sees what was saved about that folder.
 - A short “From Constella” line tells you when the agent used a memory. “Saved decision to Constella” means the save was confirmed.
+- If two memories disagree, the agent checks the open conflict and asks which to keep. You can pick either one or leave it open.
 - When you stop or switch tools, the AI saves a personal per-session handoff (goal, done, next, open questions), so you can explicitly resume it in another tool while keeping each session's summary separate.
 - It all lives in your Constella account, so you can see and change it in the Constella app.
 
