@@ -201,6 +201,7 @@ async function runStart({ env, input, host, started, budget }) {
     return finish(fallback);
   }
   const handoffCandidates = Array.isArray(res.result.handoff_candidates) ? res.result.handoff_candidates : [];
+  const sourceUpdates = Array.isArray(res.result.source_updates) ? res.result.source_updates : [];
 
   // First-time repo initialization notice (never mark seen on a team-access fallback).
   let firstSeenNotice = '';
@@ -222,6 +223,7 @@ async function runStart({ env, input, host, started, budget }) {
     repo: resolved.repo,
     branch: info.branch,
     sources,
+    sourceUpdates,
     handoffCandidates,
     handoffId: identity.handoffId,
     host,
@@ -326,9 +328,11 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact,
     return finish(fallback);
   }
   const handoffCandidates = Array.isArray(res.result.handoff_candidates) ? res.result.handoff_candidates : [];
+  const sourceUpdates = Array.isArray(res.result.source_updates) ? res.result.source_updates : [];
   const text = noRepoStartBlock({
     folder,
     sources,
+    sourceUpdates,
     handoffCandidates,
     handoffId: identity.handoffId,
     host,
