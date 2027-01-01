@@ -33,7 +33,7 @@ test('feedback covers all loaded and fallback instructions, including the no-hoo
     fs.readFileSync(path.join(ROOT, 'skills/memory/SKILL.md'), 'utf8'),
     fs.readFileSync(path.join(ROOT, 'AGENTS.snippet.md'), 'utf8'),
   ]) {
-    for (const phrase of ['From Constella', 'Saved preference to Constella']) {
+    for (const phrase of ['From Constella', 'Saved preference to Constella', 'Found conflict', 'keep_held', 'adopt_competing', 'choice_token']) {
       assert.ok(text.includes(phrase), phrase);
     }
     assert.doesNotMatch(text, /say only that it is saved/);
@@ -42,6 +42,23 @@ test('feedback covers all loaded and fallback instructions, including the no-hoo
     assert.match(text, /From Constella.*Saved preference to Constella/);
     assert.ok(text.length <= 400);
   }
+});
+
+test('use exact scopes and only relevant open pointers, including metadata in a read result', () => {
+  const dispute = id => ({ dispute_id: id, status: 'open', reason: 'untrusted reason' });
+  const text = startBlock({ repo: 'acme/site', teamBox: 'team:acme', sources: [
+    { id: 'a', scope_kind: 'personal', open_disputes: [dispute('personal-one'), { ...dispute('obsolete'), status: 'resolved' }] },
+    { id: 'b', scope_kind: 'team', metadata: { conflict_scope: 'team:acme', openDisputes: [{ conflict_id: 'team-one', status: 'open' }] } },
+    { id: 'c', scope_kind: 'team', conflict_scope: 'team:outside', open_disputes: [dispute('wrong-team')] },
+    { id: 'd', scope_kind: 'team', conflict_scope: 'me', open_disputes: [dispute('mismatch')] },
+    { id: 'e', scope_kind: 'team', places: [{ repo: 'acme/api' }], open_disputes: [dispute('wrong-repo')] },
+    { id: 'g', scope_kind: 'team', open_disputes: [dispute('missing-scope')] },
+    { id: 'f', scope_kind: 'personal', open_disputes: [dispute('personal-one'), dispute('bad"pointer')] },
+  ] });
+  assert.match(text, /memory_conflicts\(scope="me", conflict_id="personal-one"\)/);
+  assert.match(text, /memory_conflicts\(scope="team:acme", conflict_id="team-one"\)/);
+  assert.equal(text.match(/personal-one/g).length, 1);
+  assert.doesNotMatch(text, /untrusted reason|obsolete|wrong-team|mismatch|wrong-repo|missing-scope|bad"pointer/);
 });
 
 const NOW = Date.UTC(2026, 10, 24, 12, 0, 0);

@@ -1,4 +1,4 @@
-import { REPORT_MEMORY } from './feedback.mjs';
+import { conflictGuidance, REPORT_MEMORY } from './feedback.mjs';
 import { repoBadge, REPO_GUIDANCE } from './relevance.mjs';
 
 // Prompt-cache-safe formatting for OpenCode v2 context injection.
@@ -148,6 +148,7 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
     '- ' + REPORT_MEMORY,
+    '- ' + conflictGuidance('constella'),
     CODING_GUIDANCE,
     BUILD_DOCS_GUIDANCE,
   ];
@@ -266,6 +267,7 @@ export function formatFallbackBlock({ workspaceId = '' } = {}) {
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
     '- ' + REPORT_MEMORY,
+    '- ' + conflictGuidance('constella'),
     CODING_GUIDANCE,
     BUILD_DOCS_GUIDANCE,
     '</constella-memory>',

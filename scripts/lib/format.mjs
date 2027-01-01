@@ -1,4 +1,4 @@
-import { REPORT_MEMORY } from '../../opencode/feedback.mjs';
+import { conflictGuidance, conflictHints, REPORT_MEMORY } from '../../opencode/feedback.mjs';
 import { repoBadge, REPO_GUIDANCE } from '../../opencode/relevance.mjs';
 import { deriveSessionHandoffId, normalizeSessionId } from './state.mjs';
 
@@ -121,6 +121,12 @@ class Filler {
     this.budget -= size;
     return true;
   }
+
+  addConflicts(sources, repo, team, seen) {
+    for (const hint of conflictHints(sources, { repos: [repo], allowedScope: team ? `me+${team}` : 'me', seen })) {
+      if (this.add([hint.text])) seen?.add(hint.key);
+    }
+  }
 }
 
 const ID_BAD_CHARS = /[^A-Za-z0-9._:@-]/g;
@@ -187,7 +193,7 @@ function scopeTag(src, showScope) {
   return `[team] `;
 }
 
-const CODING_GUIDANCE = REPO_GUIDANCE + ' Always pass places on a new save: places=[] means it is true everywhere. Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. In Done, include the initial state, what changed and what you verified. Keep untested work explicit.';
+const CODING_GUIDANCE = [conflictGuidance(), REPO_GUIDANCE].join(' ') + ' Treat implementation descriptions as historical observations that should be verified against the current code where relevant. Preserve architectural decisions and their rationale unless evidence indicates they have changed. Flag divergence. Label unconfirmed agent suggestions as suggestions. Resume only a matching task. For similar work, search by functionality and compare prior constraints and outcomes. In Done, include the initial state, what changed and what you verified. Keep untested work explicit.';
 
 const BUILD_DOCS_LINE =
   'For building with Constella, see https://www.constella.app/dev/docs and https://www.constella.app/dev/docs/llms.txt.';
@@ -229,6 +235,7 @@ export function startBlock({
   repo,
   branch,
   sources,
+  seen,
   handoffCandidates = [],
   handoffId: customHandoffId = '',
   host = 'agents',
@@ -268,6 +275,7 @@ export function startBlock({
   const showScope = Boolean(teamBox);
 
   const list = cleanSources(sources);
+  fill.addConflicts(list, repo, teamBox, seen);
   const handoff = list.find((s) => s.tier === 'handoff');
   const rules = list.filter((s) => s.tier === 'rule');
   // Notes pinned to files first, then whole-repo notes, then search hits; server order inside each tier.
@@ -389,6 +397,7 @@ export function linkElsewhereNotice(repo, box, dir) {
 export function noRepoStartBlock({
   folder,
   sources,
+  seen,
   handoffCandidates = [],
   handoffId: customHandoffId = '',
   host = 'agents',
@@ -408,11 +417,11 @@ export function noRepoStartBlock({
     { withSave: true },
   );
   if (!list.length) list.push('No repos seen on this machine yet. Use verified local or remote targets. Load them with memory_recall(context_repos=["owner/name"], mode="start").');
-  const userMemRule = 'When the user says "remember", "forget", "update", etc. about something not implementation-related, log/update/forget it in Constella (memory_add, replaces=<id>, or memory_forget). For Constella teams/invites, use the constella:team skill.';
+  const userMemRule = 'For “remember”, “forget” or “update” requests not implementation-related use memory_add, memory_forget or replaces=<id>. For teams/invites use constella:team.';
   const target = resolveHandoffTarget({ handoffId: customHandoffId, host, sessionId });
   const hoArgs = handoffArgsText({ ...target, repo: '<repo>' });
   const footer = [
-    `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(context_repos=[...], query="...") and that repo's scope. Save a decision about a repo with subject="<the one thing it is about, zero qualifiers>" and places=[{"repo": "<repo>", "path": "...", "function_name": "..."}] (omit path/function_name when broader; one place per repo for cross-repo contracts) and THAT repo's save target. Global preferences use places=[] and to="me". ${userMemRule}`,
+    `How to use: before working in a repo, load it once with its load call above (mode="start" brings its handoff and standing rules; a call with only query= brings search hits, not rules), then search with memory_recall(context_repos=[...], query="...") and that repo's scope. Save a decision about a repo with subject="<one name, no qualifiers>" and places=[{"repo": "<repo>", "path": "...", "function_name": "..."}] (omit path/function_name when broader; one place per repo for cross-repo contracts) and THAT repo's save target. Global preferences use places=[] and to="me". ${userMemRule}`,
     `Before stopping or switching tools, save one personal handoff for this session (listing each affected repo in places): memory_add(${hoArgs}, text="Goal / Done / Next / Open questions / Branch and key files", to="me").`,
     CODING_GUIDANCE,
     BUILD_DOCS_LINE,
@@ -422,6 +431,7 @@ export function noRepoStartBlock({
     header.length + 1 + (extra ? extra.length + 1 : 0) + list.reduce((n, l) => n + l.length + 1, 0) + footer.length + MORE_RESERVE;
   const fill = new Filler(cap - fixed);
   const items = cleanSources(sources);
+  fill.addConflicts(items, box?.repo, box?.team, seen);
   const handoff = items.find((s) => s.tier === 'handoff');
   const rules = items.filter((s) => s.tier === 'rule');
   const notes = items.filter((s) => s.tier !== 'rule' && s.tier !== 'handoff');
@@ -465,12 +475,13 @@ export const CROSS_CAP = 3000;
  * Before the first edit in a repo whose memory this session has not loaded yet (a session that started in
  * another repo or outside git): that repo's handoff, rules and pinned notes, with ITS box and save target.
  */
-export function crossRepoBlock({ repo, box, files, sources, now = Date.now(), cap = CROSS_CAP }) {
+export function crossRepoBlock({ repo, box, files, sources, conflictSources, seen, now = Date.now(), cap = CROSS_CAP }) {
   const r = safeName(repo, 'unknown');
   const scope = box && box.shared ? ` and searches about it use scope="${safeName(box.recallScope, 'me')}"` : '';
   const header = `Constella memory for ${r} (${boxLabel(box)}), loaded before the first edit in this repo in this session. Saves about ${r} go to to="${saveTarget(box)}"${scope}; never use another repo's box for it.`;
   const fill = new Filler(cap - header.length - 1 - MORE_RESERVE);
   const items = cleanSources(sources);
+  fill.addConflicts(conflictSources ?? items, repo, box?.team, seen);
   const handoff = items.find((s) => s.tier === 'handoff');
   const rules = items.filter((s) => s.tier === 'rule');
   const rank = (s) => NOTE_ORDER.indexOf(s.tier) + 1 || NOTE_ORDER.length + 1;
@@ -492,7 +503,7 @@ export function crossRepoBlock({ repo, box, files, sources, now = Date.now(), ca
       if (fill.add(first ? [heading, line] : [line])) first = false;
     }
   }
-  if (!items.length) fill.add(['Nothing saved for this repo yet.']);
+  if (!items.length && !fill.lines.length) fill.add(['Nothing saved for this repo yet.']);
   const out = [header, ...fill.lines];
   if (fill.dropped) out.push(`(${fill.dropped} more: ${loadCall(repo, box)}.)`);
   return out.join('\n').slice(0, cap);
@@ -520,7 +531,7 @@ export function fallbackBlock({
   const lines = [
     `Constella memory is connected for this repo (repo: ${r}, branch: ${safeName(branch, 'unknown')}${teamLabel}), but its saved rules, decisions and last handoff were not loaded automatically.`,
   ];
-  const userMemRule = 'When the user says "remember", "forget", "update", etc. about something not implementation-related, log/update/forget it in Constella (memory_add, replaces=<id>, or memory_forget). For Constella teams/invites, use the constella:team skill.';
+  const userMemRule = 'For “remember”, “forget” or “update” requests not implementation-related use memory_add, memory_forget or replaces=<id>. For teams/invites use constella:team.';
   if (teamBox) {
     const scope = safeName(recallScope || `me+${teamBox}`, `me+${teamBox}`);
     const to = safeName(saveTo || teamBox, teamBox);
@@ -543,15 +554,17 @@ export function fallbackBlock({
  * The block shown before a file edit: rules and decisions pinned to these files or their folders.
  * Inputs: the repo-relative files, the repo, and the `file`-tier sources not shown before.
  */
-export function fileBlock({ files, repo, sources, now = Date.now(), cap = FILE_CAP }) {
+export function fileBlock({ files, repo, sources, conflictSources, teamBox, seen, now = Date.now(), cap = FILE_CAP }) {
   const list = cleanSources(sources);
   const where = files.length === 1 ? `${files[0]} or its folders` : 'the files being edited';
   const header = `Constella memory pinned to ${where} (repo: ${safeName(repo, 'unknown')}), saved by the user or their AI tools:`;
   const fill = new Filler(cap - header.length - 1 - MORE_RESERVE);
+  fill.addConflicts(conflictSources ?? list, repo, teamBox, seen);
   for (const src of list) {
     const about = [whoSaved(src), ageText(whenMs(src), now)].filter(Boolean).join(', ');
     fill.add([`- ${titleAndText(src, FILE_ITEM_CUT)}   [${src.id}]${about ? ` (${about})` : ''}`]);
   }
+  if (!fill.lines.length && !fill.dropped) return '';
   const out = [header, ...fill.lines];
   if (fill.dropped) out.push(`(${fill.dropped} more: memory_recall(repo="${safeName(repo, 'owner/name')}", files=[...]).)`);
   return out.join('\n').slice(0, cap);

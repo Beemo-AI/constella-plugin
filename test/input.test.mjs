@@ -54,6 +54,7 @@ describe('input', () => {
     assert.equal(pickMode([], { hook_event_name: 'PostToolUse', tool_name: 'Edit' }), 'postfile');
     assert.equal(pickMode([], { hook_event_name: 'PostToolUse', tool_name: 'mcp__claude_ai_Constella__memory_add' }), 'postsave');
     assert.equal(pickMode([], { hook_event_name: 'PostToolUse', tool_name: 'mcp__constella__memory_forget' }), 'postsave');
+    assert.equal(pickMode([], { hook_event_name: 'PostToolUse', tool_name: 'mcp__constella__memory_read' }), 'postread');
     assert.equal(pickMode(['postsave'], null), 'postsave');
     assert.equal(pickMode([], { hook_event_name: 'Stop' }), 'stop');
     assert.equal(pickMode([], { hook_event_name: 'UnknownEvent' }), '');

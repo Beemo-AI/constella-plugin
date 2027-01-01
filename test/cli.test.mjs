@@ -97,6 +97,26 @@ describe('constella CLI', () => {
     assert.equal((await cli(api, ['forget'])).code, 2);
   });
 
+  test('conflict scope and current token are explicit, approval is outside arguments', async () => {
+    const target = ['--scope', 'me', '--conflict-id', 'd1'];
+    const pick = ['resolve', ...target, '--resolution', 'keep_held', '--choice-token', 'current'];
+    const before = api.requests.length;
+    for (const args of [
+      ['conflicts'], ['conflicts', '--scope', 'me+team:acme'], ['conflicts', '--scope', 'all'],
+      ['resolve', ...target, '--resolution', 'keep_held', '--confirm'],
+      pick, [...pick, '--confirm=false'], [...pick, '--resolution', 'guess', '--confirm'],
+    ]) assert.equal((await cli(api, args)).code, 2);
+    assert.equal(api.requests.length, before);
+    assert.equal((await cli(api, ['conflicts', ...target])).code, 0);
+    assert.equal(api.requests.at(-1).url, '/platform/v1/me/tools/memory_conflicts');
+    assert.deepEqual(api.requests.at(-1).body, { arguments: { scope: 'me', conflict_id: 'd1' } });
+    assert.equal((await cli(api, [...pick, '--confirm'])).code, 0);
+    assert.equal(api.requests.at(-1).url, '/platform/v1/me/tools/memory_resolve');
+    assert.deepEqual(api.requests.at(-1).body, {
+      arguments: { scope: 'me', conflict_id: 'd1', resolution: 'keep_held', choice_token: 'current' }, approved: true,
+    });
+  });
+
   test('handoff: fills kind, opaque per-session/task id (never branch fallback), and place from git', async () => {
     const res1 = await cli(api, ['handoff', '--text', 'Goal: a\nDone: b\nNext: c\nOpen questions: d\nBranch and key files: e']);
     assert.equal(res1.code, 0, res1.stdout);
