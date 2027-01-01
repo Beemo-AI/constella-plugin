@@ -334,3 +334,44 @@ test('labels of repos, clients and roles survive startup, handoff, file and Open
     assert.match(body, /current tab, working directory/i, `${label} forbids guessing from tab/cwd/edit`);
   }
 });
+
+describe('session-start source_updates rendering', () => {
+  const sourceUpdates = [
+    {
+      note_id: 'desk_launch_1',
+      title: 'Launch plan',
+      app: 'constella',
+      box: 'Delivery',
+      state: 'waiting_for_approval',
+      held_back_memories: 1,
+      why: 'New facts from this document are waiting for a team admin to approve them. The results can still be right. Open this document with notes_read too, compare it with them, and go with the document where they differ.',
+    },
+  ];
+
+  test('startBlock, noRepoStartBlock and OpenCode formatStartBlock render source_updates cleanly and stay identical when empty', () => {
+    const plainRepo = startBlock({ repo: 'acme/widget', branch: 'main', sources: [], teamBox: 'team:t1', sessionId: 'sess-1', now: NOW });
+    const emptyRepo = startBlock({ repo: 'acme/widget', branch: 'main', sources: [], sourceUpdates: [], teamBox: 'team:t1', sessionId: 'sess-1', now: NOW });
+    assert.equal(emptyRepo, plainRepo);
+
+    const withRepo = startBlock({ repo: 'acme/widget', branch: 'main', sources: [], sourceUpdates, teamBox: 'team:t1', now: NOW });
+    assert.match(withRepo, /Updated shared documents/i);
+    assert.match(withRepo, /Launch plan/);
+    assert.match(withRepo, /desk_launch_1/);
+    assert.match(withRepo, /waiting_for_approval/);
+    assert.match(withRepo, /notes_read/);
+    assert.ok(withRepo.length <= START_CAP);
+
+    const withNoRepo = noRepoStartBlock({ folder: 'work', sources: [], sourceUpdates, box: { shared: true, team: 'team:t1', teamName: 'Delivery' }, now: NOW });
+    assert.match(withNoRepo, /Launch plan/);
+    assert.match(withNoRepo, /desk_launch_1/);
+    assert.match(withNoRepo, /waiting_for_approval/);
+
+    const plainOc = formatStartBlock({ sources: [] }).text;
+    const emptyOc = formatStartBlock({ sources: [], source_updates: [] }).text;
+    assert.equal(emptyOc, plainOc);
+    const withOc = formatStartBlock({ sources: [], source_updates: sourceUpdates }).text;
+    assert.match(withOc, /Launch plan/);
+    assert.match(withOc, /desk_launch_1/);
+    assert.match(withOc, /waiting_for_approval/);
+  });
+});

@@ -147,6 +147,30 @@ function handoffArgsText({ id, sessionId, repo }) {
   return parts.join(', ');
 }
 
+/** Format shared/source documents that changed more recently than memory has caught up with. */
+function addSourceUpdates(fill, sourceUpdates) {
+  const list = Array.isArray(sourceUpdates)
+    ? sourceUpdates.filter((u) => u && typeof u === 'object' && (u.note_id || u.title))
+    : [];
+  if (!list.length) return;
+  let first = true;
+  const heading =
+    'Updated shared documents (memory has not caught up yet; open with notes_read(note_id="<id>") before answering):';
+  for (const upd of list.slice(0, 5)) {
+    const id = oneLine(upd.note_id || '').slice(0, 128);
+    const title = clip(upd.title || 'Untitled', TITLE_CUT);
+    const box = oneLine(upd.box || '').slice(0, 48);
+    const state = oneLine(upd.state || '').slice(0, 48);
+    const held = Number.isFinite(Number(upd.held_back_memories)) && Number(upd.held_back_memories) > 0
+      ? `${Number(upd.held_back_memories)} held back`
+      : '';
+    const meta = [box, state, held].filter(Boolean).join(', ');
+    const why = clip(upd.why || '', ITEM_CUT);
+    const line = `- ${title}${meta ? ` (${meta})` : ''}${why ? `: ${why}` : ''}${id ? `   [${id}]` : ''}`;
+    if (fill.add(first ? [heading, line] : [line])) first = false;
+  }
+}
+
 /** Format recent authorized personal handoff candidates as an explicit (non-auto-loaded) pick list. */
 function addHandoffCandidates(fill, candidates, now) {
   const list = Array.isArray(candidates) ? candidates.filter((c) => c && typeof c === 'object') : [];
@@ -228,6 +252,7 @@ export function startBlock({
   repo,
   branch,
   sources,
+  sourceUpdates = [],
   handoffCandidates = [],
   handoffId: customHandoffId = '',
   host = 'agents',
@@ -292,8 +317,13 @@ export function startBlock({
       if (fill.add(first ? [heading, line] : [line])) first = false;
     }
   }
+  addSourceUpdates(fill, sourceUpdates);
   addHandoffCandidates(fill, handoffCandidates, now);
-  if (!list.length && !(Array.isArray(handoffCandidates) && handoffCandidates.length)) {
+  if (
+    !list.length &&
+    !(Array.isArray(handoffCandidates) && handoffCandidates.length) &&
+    !(Array.isArray(sourceUpdates) && sourceUpdates.length)
+  ) {
     fill.add(['No saved handoff, rules or decisions for this repo yet.']);
   }
 
@@ -388,6 +418,7 @@ export function linkElsewhereNotice(repo, box, dir) {
 export function noRepoStartBlock({
   folder,
   sources,
+  sourceUpdates = [],
   handoffCandidates = [],
   handoffId: customHandoffId = '',
   host = 'agents',
@@ -437,6 +468,7 @@ export function noRepoStartBlock({
       if (fill.add(first ? [heading, line] : [line])) first = false;
     }
   }
+  addSourceUpdates(fill, sourceUpdates);
   addHandoffCandidates(fill, handoffCandidates, now);
   const out = [header];
   if (extra) out.push(extra);

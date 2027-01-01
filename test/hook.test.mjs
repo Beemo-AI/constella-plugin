@@ -526,4 +526,48 @@ describe('Phase 6 session lifecycle (/clear, compact, --resume, subagents, place
       await phase6EmptyApi.close();
     }
   });
+
+  test('SessionStart surfaces source_updates in both repo and no-repo starts without altering empty responses', async () => {
+    const update = {
+      note_id: 'desk_launch_1',
+      title: 'Launch plan',
+      app: 'constella',
+      box: 'Delivery',
+      state: 'memory_updating',
+      held_back_memories: 1,
+      why: 'Constella is still reading the newest version of this document into memory. Open this document with notes_read too.',
+    };
+    const api = await fakeApi(() => ({
+      status: 200,
+      body: { result: { sources: [], source_updates: [update] } },
+    }));
+    const loose = path.join(tempDir(), 'Notes-Folder');
+    const home = tempDir('constella-home-');
+    cleanup.push(path.dirname(loose), home);
+    fs.mkdirSync(loose);
+    try {
+      const repoRes = await runHook('start', ccInput('SessionStart', { source: 'startup' }), envFor(api.url));
+      assertQuiet(repoRes);
+      const repoText = contextOf(repoRes.stdout);
+      assert.match(repoText, /Updated shared documents/i);
+      assert.match(repoText, /Launch plan/);
+      assert.match(repoText, /desk_launch_1/);
+      assert.match(repoText, /memory_updating/);
+      assert.match(repoText, /notes_read/);
+
+      const noRepoRes = await runHook(
+        'start',
+        { ...ccInput('SessionStart', { source: 'startup' }), cwd: loose },
+        envFor(api.url, { extra: { CONSTELLA_HOME: home } }),
+      );
+      assertQuiet(noRepoRes);
+      const noRepoText = contextOf(noRepoRes.stdout);
+      assert.match(noRepoText, /Updated shared documents/i);
+      assert.match(noRepoText, /Launch plan/);
+      assert.match(noRepoText, /desk_launch_1/);
+      assert.match(noRepoText, /memory_updating/);
+    } finally {
+      await api.close();
+    }
+  });
 });

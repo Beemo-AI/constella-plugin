@@ -160,8 +160,11 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
   const candidates = Array.isArray(result?.handoff_candidates)
     ? result.handoff_candidates.filter((c) => c && typeof c === 'object' && (c.ref || c.id))
     : [];
+  const sourceUpdates = Array.isArray(result?.source_updates)
+    ? result.source_updates.filter((u) => u && typeof u === 'object' && (u.note_id || u.title))
+    : [];
 
-  if (!sources.length && !candidates.length) {
+  if (!sources.length && !candidates.length && !sourceUpdates.length) {
     filler.add(['', '(No prior memories matched this session start.)']);
     return {
       text: [...headerParts, ...filler.lines, ...footer].join('\n'),
@@ -211,6 +214,28 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     if (filler.add([...above, fits ? row.full : row.short])) {
       heading = row.heading;
       shownIds.add(row.id);
+    }
+  }
+
+  if (sourceUpdates.length) {
+    let headingAdded = false;
+    for (const upd of sourceUpdates.slice(0, 5)) {
+      const id = oneLine(upd.note_id || '').slice(0, 128);
+      const title = clip(upd.title || 'Untitled', TITLE_CUT);
+      const box = oneLine(upd.box || '').slice(0, 48);
+      const state = oneLine(upd.state || '').slice(0, 48);
+      const held = Number.isFinite(Number(upd.held_back_memories)) && Number(upd.held_back_memories) > 0
+        ? `${Number(upd.held_back_memories)} held back`
+        : '';
+      const meta = [box, state, held].filter(Boolean).join(' · ');
+      const why = clip(upd.why || '', ITEM_CUT);
+      const bullet = `- ${title}${meta ? ` (${meta})` : ''}${why ? `: ${why}` : ''}${id ? ` [id:${id}]` : ''}`;
+      const block = headingAdded
+        ? [bullet]
+        : ['', '## Updated Shared Documents (memory has not caught up yet; open with notes_read before answering)', bullet];
+      if (filler.add(block)) {
+        headingAdded = true;
+      }
     }
   }
 
