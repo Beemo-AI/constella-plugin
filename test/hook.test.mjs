@@ -72,6 +72,38 @@ function assertQuiet(res) {
   assert.equal(res.stderr, '', 'nothing on stderr');
 }
 
+test('Claude and Codex post-save hooks handle MCP replies without exposing memory text or asking on queued or close-only results', async () => {
+  const api = await fakeApi();
+  try {
+    const env = envFor(api.url);
+    const saved = { scope: 'me', status: 'saved', commit_status: 'applied' };
+    const hook = async (tool_response, extra = {}) => {
+      const result = await runHook('postsave', ccInput('PostToolUse', {
+        tool_name: 'mcp__plugin_constella_constella__memory_add', tool_input: { to: 'me', text: 'private text' }, tool_response, ...extra,
+      }), env);
+      assertQuiet(result);
+      if (result.stdout) assert.equal(JSON.parse(result.stdout).hookSpecificOutput.hookEventName, 'PostToolUse');
+      return contextOf(result.stdout);
+    };
+    const claude = await hook([{ type: 'text', text: JSON.stringify(saved) }]);
+    const codex = await hook({ result: { structuredContent: saved } }, { turn_id: 't', tool_name: 'mcp__constella__memory_add' });
+    assert.equal(claude, codex);
+    assert.equal(await hook({ structuredContent: { result: saved }, isError: false }), claude);
+    assert.match(claude, /Saved decision to Constella/);
+    assert.doesNotMatch(claude, /private text/);
+    assert.match(await hook({ id: 'legacy', updated: false, app: 'codex' }), /Saved decision to Constella/);
+    const pending = await hook({ ...saved, status: 'to_confirm', commit_status: 'pending' });
+    assert.doesNotMatch(pending, /Saved /);
+    for (const empty of [
+      { id: 'x' }, { id: 'x', close: [{ id: 'd1' }] }, { id: 'x', status: 'to_confirm' }, { id: 'x', commit_status: 'queued' },
+      { ...saved, scope: 'team:other' }, { isError: true, structuredContent: saved }, { text: JSON.stringify(saved) },
+    ]) assert.equal(await hook(empty), '');
+    assert.equal(api.requests.length, 0);
+  } finally {
+    await api.close();
+  }
+});
+
 describe('start (SessionStart)', () => {
   test('renders handoff, rules, file and repo items in order, under 3,500 characters', async () => {
     const api = await fakeApi(() => recallAnswer(SOURCES));

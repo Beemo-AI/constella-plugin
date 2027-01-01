@@ -19,6 +19,12 @@ Use `memory_recall` to read, `memory_add` to save or update, and `memory_forget`
 
 The same goes for `memory_add` and `memory_forget`. If no such tool is listed but a shell is, run `node [plugin folder]/scripts/constella.mjs recall` (or `add` / `forget`). For a task in multiple repositories, use `recall --context-repos acme/api,acme/site` with the applicable scope.
 
+### What to say in the reply
+
+- Only when you use a recalled memory, add a short line like “From Constella — found a decision to use pnpm.” This includes memories from hooks. Skip unused and empty results.
+- After a confirmed write, add a line like “Saved preference to Constella — keep replies short.” Use the real kind and a safe summary. Group related items. Never repeat private details, IDs or tokens in these lines.
+- A close match, queued job or pending confirmation alone cannot confirm a save. If the user asked for the save, report any delay or failure plainly.
+
 `repo` is always `owner/name` in lowercase, as the session-start block shows it (for example `acme/web-app`).
 
 Every `id` you make may only use letters, digits and `. _ : @ -`, at most 128 characters. Replace any other character (such as `/` or a space) with `-`.
@@ -57,7 +63,7 @@ Call `memory_add` when one of these happens, not later:
   - **Update:** call `memory_recall` first if needed to find the existing id, then save the updated memory with `memory_add(..., replaces="<old id>")` (never forget to update).
   - **Forget / remove:** call `memory_recall` first if needed to find the existing id, then remove it with `memory_forget(id="<id>", to="me")` (or `to="team:<id>"` for a team memory).
 
-There is one way to save here: `memory_add` (and `memory_forget` to remove). After saving, say only that it is saved in Constella, and that they can see it in the Constella app under **Library > Connected apps**, in this tool's folder. Do not explain a difference between a note and a memory, and do not say it is missing from their Library.
+Use `memory_add` to save. If asked where to find it, point to this tool’s folder in **Library > Connected apps**.
 
 Personal vs. team split (in a shared repo with `.constella.json`):
 - Shared codebase `decision`, `rule`, `lesson`, `fact` → `to="team:<id>"` (the team shown in the session-start block).

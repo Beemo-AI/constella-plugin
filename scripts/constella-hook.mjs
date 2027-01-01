@@ -19,6 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { toolFeedback } from '../opencode/feedback.mjs';
 import { implicitRepo } from '../opencode/relevance.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -45,7 +46,7 @@ import {
   startBlock,
 } from './lib/format.mjs';
 import { checkHandoffSave, checkSave, needsPlace, placeQuestion } from './lib/guard.mjs';
-import { detectHost, editedFiles, pickMode, readStdinJson } from './lib/input.mjs';
+import { detectHost, editedFiles, memoryToolResult, pickMode, readStdinJson } from './lib/input.mjs';
 import { detectRepo, filesByRepo, folderOf, readRepoConfig } from './lib/repo.mjs';
 import { folderBox, foldersOf, listRepos, recordRepo, recordRepos, scanChildren, shortDir } from './lib/repos.mjs';
 import {
@@ -508,16 +509,16 @@ async function runPostFile({ env, input, host, started }) {
   return finish('');
 }
 
-/**
- * PostToolUse on Constella's memory_add / memory_forget: strictly Superagent-gated (no-op without Superagent).
- * Leaves a note for Superagent so the new decision shows on this repo's map right away.
- */
+/** PostToolUse gives the agent private context. Only Superagent needs the map update. */
 async function runPostSave({ env, input, host, started }) {
-  if (!hasSuperagent(env)) return finish('');
+  const result = memoryToolResult(input.tool_response ?? input.tool_result);
+  const text = /__memory_add$/.test(input.tool_name) ? toolFeedback(result, { args: input.tool_input || {} }) : '';
+  fallbackOutput = text ? contextJson('PostToolUse', text) : '';
+  if (!hasSuperagent(env)) return finish(fallbackOutput);
   const info = await detectRepo(input.cwd || process.cwd(), 400);
   const queued = info.top ? queueMemoryChanged(info.top, env) : false;
   debugLog(env, { mode: 'postsave', host, queued, ms: Date.now() - started });
-  return finish('');
+  return finish(fallbackOutput);
 }
 
 /**

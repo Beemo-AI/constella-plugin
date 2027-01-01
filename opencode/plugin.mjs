@@ -16,6 +16,7 @@
 //   `uploadMode="incremental"` for multi-hour sessions (`chunk_seq: 1, 2, ...` on `session.idle`).
 //   Pass `beforeUpload(payload)` to run a custom PII/secret scrubber before anything leaves OpenCode.
 
+import { toolFeedback } from './feedback.mjs';
 import { implicitRepo } from './relevance.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -631,7 +632,8 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
               }),
             };
           }
-          return { content: JSON.stringify({ ok: true, ...res.result }, null, 2) };
+          const agentHint = toolFeedback(res.result, { args });
+          return { content: JSON.stringify({ ok: true, ...res.result, ...(agentHint ? { agent_hint: agentHint } : {}) }, null, 2) };
         },
       });
 

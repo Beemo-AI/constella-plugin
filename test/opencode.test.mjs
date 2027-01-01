@@ -257,6 +257,26 @@ test('no-repo session start loads once, stays byte-identical across turns (promp
   }
 });
 
+test('OpenCode confirms a successful save and skips pending saves', async () => {
+  const srv = await startMockServer(req => {
+    const result = req.body.arguments.text === 'queued' ? { status: 'to_confirm', commit_status: 'pending' }
+      : { scope: 'me', status: 'saved', commit_status: 'already_applied' };
+    return { body: { result } };
+  });
+  const { ctx, tools } = makeMockV2Context({ apiUrl: srv.baseUrl, token: 'cps_fake', userId: 'alice', repo: '' });
+  const handle = await createConstellaPlugin().setup(ctx);
+  try {
+    const run = async (tool, args) => JSON.parse((await tools.get(tool).execute(args, {sessionId: 'one'})).content);
+    const pending = await run('constella_save', { text: 'queued' });
+    assert.equal(pending.agent_hint, undefined);
+    assert.match((await run('constella_save', { text: 'done' })).agent_hint, /Saved decision to Constella/);
+    assert.equal(srv.requests.length, 2);
+  } finally {
+    await handle.dispose();
+    await srv.close();
+  }
+});
+
 test('tools: constella_recall, constella_fetch, and constella_save route workspace scope, actor provenance, and places', async () => {
   const srv = await startMockServer((req) => {
     if (req.url.endsWith('/tools/memory_recall')) {
@@ -729,6 +749,7 @@ test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly w
     const installedDir = path.join(constellaHome, 'opencode-plugin');
     assert.equal(fs.existsSync(path.join(installedDir, 'index.mjs')), true);
     assert.equal(fs.existsSync(path.join(installedDir, 'client.mjs')), true);
+    assert.equal(fs.existsSync(path.join(installedDir, 'feedback.mjs')), true);
     const { pathToFileURL } = await import('node:url');
     const loaded = await import(pathToFileURL(path.join(installedDir, 'index.mjs')).href);
     assert.equal(loaded.default.id, 'constella-memory');

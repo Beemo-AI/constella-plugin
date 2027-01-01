@@ -25,6 +25,25 @@ test('startup and fallback prompts distinguish historical code from decisions', 
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+test('feedback covers all loaded and fallback instructions, including the no-hook setup', () => {
+  const repo = { repo: 'acme/app', branch: 'main', sources: [] };
+  for (const text of [
+    startBlock(repo), fallbackBlock(repo), noRepoStartBlock({folder: 'work'}), noRepoFallbackBlock({folder: 'work'}),
+    formatStartBlock({ sources: [] }).text, formatFallbackBlock(),
+    fs.readFileSync(path.join(ROOT, 'skills/memory/SKILL.md'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'AGENTS.snippet.md'), 'utf8'),
+  ]) {
+    for (const phrase of ['From Constella', 'Saved preference to Constella']) {
+      assert.ok(text.includes(phrase), phrase);
+    }
+    assert.doesNotMatch(text, /say only that it is saved/);
+  }
+  for (const text of [startBlock({ ...repo, cap: 400 }), noRepoStartBlock({folder: 'work', cap: 400})]) {
+    assert.match(text, /From Constella.*Saved preference to Constella/);
+    assert.ok(text.length <= 400);
+  }
+});
+
 const NOW = Date.UTC(2026, 10, 24, 12, 0, 0);
 const HOUR = 3600 * 1000;
 

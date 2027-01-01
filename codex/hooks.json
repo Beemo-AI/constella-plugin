@@ -33,6 +33,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__.*[Cc]onstella.*__memory_add",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/ABSOLUTE/PATH/TO/constella-plugin/scripts/constella-hook.mjs\" postsave --client codex",
+            "timeout": 2
+          }
+        ]
+      }
     ]
   }
 }

@@ -30,6 +30,6 @@ Branch and key files: the branch, and the files that matter most"
 
    Use exactly those five parts, in that order. In Done, include the initial state, what changed and what you verified. Keep untested work explicit. When work spans repos, list one place object per affected repo and identify which changes belong to each while keeping one handoff for this session. Keep unconfirmed suggestions in Open questions, record confirmed decisions separately (never mark a handoff as a decision), and keep the handoff personal (`to="me"`) unless the user explicitly asks to share it.
 
-5. Show the user what was saved: the id, and the five parts.
+5. After confirmation, say “Saved handoff to Constella.” For an explicit handoff request also show the five parts. If you used an earlier handoff, include a short “From Constella” line with its gist. Report pending or failed saves plainly.
 
 Never put secrets, keys or long code in a handoff.

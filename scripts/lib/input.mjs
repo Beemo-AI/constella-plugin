@@ -33,6 +33,22 @@ export function readStdinJson(timeoutMs = 1000) {
   });
 }
 
+/** Unwrap an MCP tool result. Never parse a memory's own text as tool output. */
+export function memoryToolResult(value, depth = 0) {
+  if (depth > 5 || !value) return null;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  if (!value || typeof value !== 'object' || value.isError || value.is_error || value.error || value.ok === false || value.success === false) return null;
+  if (Array.isArray(value)) {
+    const block = value.find(part => part?.type === 'text');
+    return memoryToolResult(block?.text, depth + 1);
+  }
+  if (value.commit_status || value.memory_id || value.id) return value;
+  const inner = value.structuredContent ?? value.structured_content ?? value.result ?? value.content;
+  return inner === undefined ? value : memoryToolResult(inner, depth + 1);
+}
+
 /** The value after `--name` in argv, or ''. */
 export function argValue(argv, name) {
   const i = argv.indexOf(name);
