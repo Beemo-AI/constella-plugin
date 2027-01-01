@@ -201,11 +201,11 @@ export function createClient(config) {
     config,
 
     /** Call one Constella catalog tool (`memory_recall`, `memory_add`, `notes_read`, `memory_forget`). */
-    async callTool(name, args = {}, { timeoutMs } = {}) {
+    async callTool(name, args = {}, { timeoutMs, approved } = {}) {
       const res = await requestJson(config, {
         method: 'POST',
         path: toolPath(config, name),
-        body: { arguments: args || {} },
+        body: { arguments: args || {}, ...(approved === true ? { approved: true } : {}) },
         timeoutMs: timeoutMs ?? config.toolTimeoutMs,
       });
       if (!res.ok) return res;

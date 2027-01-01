@@ -65,6 +65,16 @@
         ]
       },
       {
+        "matcher": "mcp__.*[Cc]onstella.*__(memory_(recall|read)|notes_read)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/constella-hook.mjs\" postread",
+            "timeout": 2
+          }
+        ]
+      },
+      {
         "matcher": "mcp__.*[Cc]onstella.*__memory_(add|forget)",
         "hooks": [
           {

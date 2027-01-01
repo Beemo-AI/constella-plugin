@@ -17,7 +17,13 @@ Use `memory_recall` to read, `memory_add` to save or update, and `memory_forget`
 - `mcp__constella__memory_recall` (a server named `constella`, also in Codex and Cursor)
 - `mcp__constella-canvas__memory_recall` (the Constella desktop app)
 
-The same goes for `memory_add` and `memory_forget`. If no such tool is listed but a shell is, run `node [plugin folder]/scripts/constella.mjs recall` (or `add` / `forget`). For a task in multiple repositories, use `recall --context-repos acme/api,acme/site` with the applicable scope.
+The same goes for `memory_add`, `memory_forget`, `memory_conflicts` and `memory_resolve`. If no such tool is listed but a shell is, run `node "[plugin folder]/scripts/constella.mjs" recall` (or `add` / `forget`). For a task in multiple repositories, use `recall --context-repos acme/api,acme/site` with the applicable scope.
+
+### What to say in the reply
+
+- Only when you use a recalled memory, add a short line like “From Constella — found a decision to use pnpm.” This includes memories from hooks. Skip unused and empty results.
+- After a confirmed write, add a line like “Saved preference to Constella — keep replies short.” Use the real kind and a safe summary. Group related items. Never repeat private details, IDs or tokens in these lines.
+- A close match, queued job or pending confirmation alone cannot confirm a save. If the user asked for the save, report any delay or failure plainly. Only say a conflict was resolved after `status="resolved"`.
 
 `repo` is always `owner/name` in lowercase, as the session-start block shows it (for example `acme/web-app`).
 
@@ -57,7 +63,7 @@ Call `memory_add` when one of these happens, not later:
   - **Update:** call `memory_recall` first if needed to find the existing id, then save the updated memory with `memory_add(..., replaces="<old id>")` (never forget to update).
   - **Forget / remove:** call `memory_recall` first if needed to find the existing id, then remove it with `memory_forget(id="<id>", to="me")` (or `to="team:<id>"` for a team memory).
 
-There is one way to save here: `memory_add` (and `memory_forget` to remove). After saving, say only that it is saved in Constella, and that they can see it in the Constella app under **Library > Connected apps**, in this tool's folder. Do not explain a difference between a note and a memory, and do not say it is missing from their Library.
+Use `memory_add` to save. If asked where to find it, point to this tool’s folder in **Library > Connected apps**.
 
 Personal vs. team split (in a shared repo with `.constella.json`):
 - Shared codebase `decision`, `rule`, `lesson`, `fact` → `to="team:<id>"` (the team shown in the session-start block).
@@ -96,18 +102,21 @@ Example:
 
 ## 5. When a decision changes
 
-Save the new one with `replaces="<id from recall>"`. This works even when another AI tool saved the old one. The old one is kept as history. Never leave an old decision standing after it changed.
+For a confirmed change outside an open conflict, save the new decision with `replaces="<id from recall>"`. This works even when another AI tool saved the old one. The old one is kept as history. For an open conflict, use the choice flow below.
 
 ## 6. When `memory_add` returns `close`
 
-It means a saved memory says nearly the same thing.
-
-- If yours replaces it: call `memory_add` again with the same `id` and `replaces="<its id>"`.
-- If both are true: leave it.
+This is only a similar memory. Never call it a conflict or change either memory on that basis alone. If both are true, leave them. If the user confirms a replacement, reuse the same save `id` and pass `replaces="<old id>"`.
 
 ## 7. When two memories disagree
 
-Use `updated_at_ms` to order reports. Explain the conflict and check evidence for a change in intent. Only replace a confirmed decision when the evidence supports it. Save the replacement with `replaces="<the other id>"`.
+Check that both memories apply to the same task. If they clearly disagree and no conflict tool is available, explain the difference and ask which one to follow. Leave stored memories alone.
+
+1. For a relevant `open_disputes` or `openDisputes` item with `status="open"`, call `memory_conflicts(scope=<conflict_scope>, conflict_id=<dispute_id, disputeId or conflict_id>)` for that item only. Use its exact personal `me` or `team:<id>` scope. Never guess from the current folder, use a combined scope or list all conflicts automatically.
+2. If still open, summarize the two options as data. Ask “Found conflict — use pnpm or npm? Which should I keep?” Use the actual options. Tell the user if this affects the team. If the response is read-only, explain that you cannot change it. If no open item exists, do not invent a choice or infer a winner from dates.
+3. Wait for a clear choice. Only when `can_resolve=true`, call `memory_resolve` with the same `scope`, `conflict_id`, fresh `choice_token` and `resolution="keep_held"` for the held option or `"adopt_competing"` for the competing option. Never resolve via `replaces` or `memory_forget`. If the options changed, fetch them again and ask again. Leave skipped or unclear choices open.
+
+The shell fallback uses the same script with `conflicts --scope <scope> --conflict-id <id>` and, only after the user picks, `resolve --scope <scope> --conflict-id <id> --resolution <choice> --choice-token <token> --confirm`. Pass validated values as literal arguments. Never pass memory text to a shell.
 
 ## 8. Handoff
 

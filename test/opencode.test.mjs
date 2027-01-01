@@ -196,10 +196,10 @@ test('no-repo session start loads once, stays byte-identical across turns (promp
     const plugin = createConstellaPlugin();
     const handle = await plugin.setup(ctx);
 
-    // All 6 v2 tools registered
+    // All v2 tools registered
     assert.deepEqual(
       [...tools.keys()].sort(),
-      ['constella_fetch', 'constella_forget', 'constella_read', 'constella_recall', 'constella_save', 'constella_upload_session']
+      ['constella_conflicts', 'constella_fetch', 'constella_forget', 'constella_read', 'constella_recall', 'constella_resolve', 'constella_save', 'constella_upload_session']
     );
 
     const contextHook = sessionHooks.get('context');
@@ -253,6 +253,77 @@ test('no-repo session start loads once, stays byte-identical across turns (promp
 
     await handle.dispose();
   } finally {
+    await srv.close();
+  }
+});
+
+test('a conflict appears once, fetches only its choices and requires a clear pick in the right workspace', async () => {
+  const scope = 'team:acme';
+  const conflict_id = 'd1';
+  const choice_token = 'version-1';
+  const open = { conflict_id, status: 'open', held: [{id: 'a', text: 'pnpm'}], competing: [{id: 'b', text: 'npm'}], choice_token, can_resolve: true };
+  const srv = await startMockServer(req => {
+    if (req.url.endsWith('/tools/memory_recall')) {
+      return { body: { result: { sources: [
+        { id: 'a', scope_kind: 'team', conflict_scope: scope, open_disputes: [{ dispute_id: conflict_id, status: 'open' }] },
+        { id: 'b', scope_kind: 'team', conflict_scope: 'team:elsewhere', open_disputes: [{ dispute_id: 'other-id', status: 'open' }] },
+      ] } } };
+    }
+    if (req.url.endsWith('/tools/memory_conflicts')) return { body: { result: { scope, conflicts: [open] } } };
+    if (req.body.arguments.choice_token === 'old') return { status: 409, body: { detail: { code: 'stale_choice' } } };
+    return { body: { result: { scope, conflict_id, status: 'resolved', resolution: 'adopt_competing' } } };
+  });
+  const { ctx, sessionHooks, tools } = makeMockV2Context({ apiUrl: srv.baseUrl, token: 'cps_fake', userId: 'alice', workspaceId: 'acme', repo: 'acme/site' });
+  const handle = await createConstellaPlugin().setup(ctx);
+  try {
+    const first = { sessionId: 'one', system: [] };
+    const next = { sessionId: 'one', system: [] };
+    await sessionHooks.get('context')(first);
+    await sessionHooks.get('context')(next);
+    assert.equal(first.system[0].text, next.system[0].text);
+    assert.match(first.system[1].text, /constella_conflicts\(scope="team:acme", conflict_id="d1"\)/);
+    assert.doesNotMatch(JSON.stringify(first), /other-id/);
+    assert.equal(next.system.length, 1);
+    assert.equal(srv.requests.length, 1, 'automatic recall never lists conflicts');
+    const read = await tools.get('constella_conflicts').execute({ scope, conflict_id });
+    assert.deepEqual(JSON.parse(read.content).conflicts, [open]);
+    assert.deepEqual(srv.requests[1].body, { arguments: { scope, conflict_id } });
+    const resolve = async args => JSON.parse((await tools.get('constella_resolve').execute(args)).content);
+    const pick = { scope, conflict_id, resolution: 'adopt_competing', choice_token };
+    assert.equal((await resolve(pick)).ok, false);
+    assert.equal((await resolve({ ...pick, scope: 'team:elsewhere', confirm: true })).ok, false);
+    assert.equal(srv.requests.length, 2);
+    assert.equal((await resolve({ ...pick, choice_token: 'old', confirm: true })).error, 'stale_choice');
+    assert.equal(srv.requests.length, 3, 'a stale choice is not retried');
+    assert.equal((await resolve({ ...pick, confirm: true })).status, 'resolved');
+    assert.equal(srv.requests[3].url, '/platform/v1/users/alice/tools/memory_resolve');
+    assert.deepEqual(srv.requests[3].body, { arguments: pick, approved: true });
+  } finally {
+    await handle.dispose();
+    await srv.close();
+  }
+});
+
+test('OpenCode read and save replies distinguish a confirmed write from an open conflict', async () => {
+  const item = { scopeKind: 'personal', conflict_scope: 'me', openDisputes: [{ disputeId: 'same', status: 'open' }] };
+  const srv = await startMockServer(req => {
+    const result = req.url.endsWith('/memory_read') ? item
+      : req.body.arguments.text === 'queued' ? { ...item, status: 'to_confirm', commit_status: 'pending' }
+      : { scope: 'me', status: 'saved', commit_status: 'already_applied' };
+    return { body: { result } };
+  });
+  const { ctx, tools } = makeMockV2Context({ apiUrl: srv.baseUrl, token: 'cps_fake', userId: 'alice', repo: '' });
+  const handle = await createConstellaPlugin().setup(ctx);
+  try {
+    const run = async (tool, args) => JSON.parse((await tools.get(tool).execute(args, {sessionId: 'one'})).content);
+    const pending = await run('constella_save', { text: 'queued' });
+    assert.match(pending.agent_hint, /constella_conflicts\(scope="me", conflict_id="same"\)/);
+    assert.doesNotMatch(pending.agent_hint, /Saved /);
+    assert.equal((await run('constella_read', { id: 'entry' })).agent_hint, undefined);
+    assert.match((await run('constella_save', { text: 'done' })).agent_hint, /Saved decision to Constella/);
+    assert.equal(srv.requests.length, 3);
+  } finally {
+    await handle.dispose();
     await srv.close();
   }
 });
@@ -729,6 +800,7 @@ test('parseJsonc, withOpenCodePlugin, and setUpOpenCode install plugin cleanly w
     const installedDir = path.join(constellaHome, 'opencode-plugin');
     assert.equal(fs.existsSync(path.join(installedDir, 'index.mjs')), true);
     assert.equal(fs.existsSync(path.join(installedDir, 'client.mjs')), true);
+    assert.equal(fs.existsSync(path.join(installedDir, 'conflicts.mjs')), true);
     const { pathToFileURL } = await import('node:url');
     const loaded = await import(pathToFileURL(path.join(installedDir, 'index.mjs')).href);
     assert.equal(loaded.default.id, 'constella-memory');

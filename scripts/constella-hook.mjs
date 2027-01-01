@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { implicitRepo } from '../opencode/relevance.mjs';
+import { toolFeedback } from '../opencode/conflicts.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { apiCredentials, callCodeMap, callTool, resolveRepoScope } from './lib/api.mjs';
@@ -45,7 +46,7 @@ import {
   startBlock,
 } from './lib/format.mjs';
 import { checkHandoffSave, checkSave, needsPlace, placeQuestion } from './lib/guard.mjs';
-import { detectHost, editedFiles, pickMode, readStdinJson } from './lib/input.mjs';
+import { detectHost, editedFiles, memoryToolResult, pickMode, readStdinJson } from './lib/input.mjs';
 import { detectRepo, filesByRepo, folderOf, readRepoConfig } from './lib/repo.mjs';
 import { folderBox, foldersOf, listRepos, recordRepo, recordRepos, scanChildren, shortDir } from './lib/repos.mjs';
 import {
@@ -62,7 +63,7 @@ import {
 // Node 18 prints an "experimental fetch" warning to stderr; a hook must stay silent there.
 process.emitWarning = () => {};
 
-const BUDGET_MS = { start: 3000, file: 1500, postfile: 800, postsave: 800, stop: 1500, save: 800, compact: 500 };
+const BUDGET_MS = { start: 3000, file: 1500, postfile: 800, postsave: 800, postread: 800, stop: 1500, save: 800, compact: 500 };
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'constella.mjs');
 const SAFETY_MS = 80;
 
@@ -222,6 +223,7 @@ async function runStart({ env, input, host, started, budget }) {
     repo: resolved.repo,
     branch: info.branch,
     sources,
+    seen: identity.state.shown,
     handoffCandidates,
     handoffId: identity.handoffId,
     host,
@@ -329,6 +331,7 @@ async function runStartNoRepo({ env, input, host, started, budget, cwd, compact,
   const text = noRepoStartBlock({
     folder,
     sources,
+    seen: identity.state.shown,
     handoffCandidates,
     handoffId: identity.handoffId,
     host,
@@ -421,11 +424,12 @@ async function runFile({ env, input, host, started, budget }) {
     const unseen = sources.filter((s) => s && s.id != null && !state.shown.has(String(s.id)));
     let text = '';
     if (loaded) {
-      const items = unseen.filter((s) => s.tier === 'file' || (!s.tier && s.object_kind));
-      if (items.length) text = fileBlock({ files: asked, repo: resolved.repo, sources: items });
+      // A previously shown memory can have gained an open conflict since session start.
+      const items = sources.filter((s) => s && (s.tier === 'file' || (!s.tier && s.object_kind)));
+      if (items.length) text = fileBlock({ files: asked, repo: resolved.repo, sources: items, teamBox: resolved.team, seen: state.shown });
     } else {
       const box = { ...resolved, teamName: repoConfig && resolved.shared ? repoConfig.teamName : '' };
-      text = crossRepoBlock({ repo: resolved.repo, box, files: asked, sources: unseen });
+      text = crossRepoBlock({ repo: resolved.repo, box, files: asked, sources: unseen, seen: state.shown });
     }
     if (!text) {
       debugLog(env, { mode: 'file', host, outcome: 'no_new_items', status: res.status, files: asked, ms: Date.now() - started });
@@ -508,16 +512,23 @@ async function runPostFile({ env, input, host, started }) {
   return finish('');
 }
 
-/**
- * PostToolUse on Constella's memory_add / memory_forget: strictly Superagent-gated (no-op without Superagent).
- * Leaves a note for Superagent so the new decision shows on this repo's map right away.
- */
-async function runPostSave({ env, input, host, started }) {
-  if (!hasSuperagent(env)) return finish('');
+/** PostToolUse gives the agent private context. Only Superagent needs the map update. */
+async function runPostMemory({ env, input, host, started }) {
+  const write = /__memory_(add|forget)$/.test(input.tool_name);
+  const result = memoryToolResult(input.tool_response ?? input.tool_result);
+  let text = '';
+  if (result && !/__memory_forget$/.test(input.tool_name)) {
+    const { state } = resolveSessionIdentity({ env, input, host });
+    const before = state.shown.size;
+    text = toolFeedback(result, { args: input.tool_input || {}, write, seen: state.shown });
+    if (state.shown.size > before) saveState(state);
+  }
+  fallbackOutput = text ? contextJson('PostToolUse', text) : '';
+  if (!write || !hasSuperagent(env)) return finish(fallbackOutput);
   const info = await detectRepo(input.cwd || process.cwd(), 400);
   const queued = info.top ? queueMemoryChanged(info.top, env) : false;
   debugLog(env, { mode: 'postsave', host, queued, ms: Date.now() - started });
-  return finish('');
+  return finish(fallbackOutput);
 }
 
 /**
@@ -573,7 +584,7 @@ async function main() {
   if (mode === 'start') return runStart(ctx);
   if (mode === 'file') return runFile(ctx);
   if (mode === 'postfile') return runPostFile(ctx);
-  if (mode === 'postsave') return runPostSave(ctx);
+  if (mode === 'postsave' || mode === 'postread') return runPostMemory(ctx);
   if (mode === 'stop') return runStop(ctx);
   if (mode === 'save') return runSave(ctx);
   if (mode === 'compact') return runCompact(ctx);

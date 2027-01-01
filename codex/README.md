@@ -67,7 +67,7 @@ ok    api   https://api.constella.app answered; the key works
 
 Codex does not run a hook until you say it is safe. Until then the hooks do nothing, and Codex does not tell the AI. An AI cannot do this step for you.
 
-- **Codex CLI:** start `codex`, type `/hooks`, and trust every Constella hook in the list (`SessionStart`, `PreToolUse`, and `PreCompact` if it is shown). If hooks are waiting, Codex prints a warning at start that tells you to open `/hooks`.
+- **Codex CLI:** start `codex`, type `/hooks`, and trust every Constella hook in the list (`SessionStart`, `PreToolUse`, `PostToolUse` and `PreCompact` if shown). If hooks are waiting, Codex prints a warning at start that tells you to open `/hooks`.
 - **Codex desktop app:** click **Review hooks** in the composer, or open **Settings > Hooks**.
 
 Codex saves your yes in `~/.codex/config.toml`, as a hash of the hook:

@@ -1,3 +1,4 @@
+import { conflictGuidance, REPORT_MEMORY } from './conflicts.mjs';
 import { repoBadge, REPO_GUIDANCE } from './relevance.mjs';
 
 // Prompt-cache-safe formatting for OpenCode v2 context injection.
@@ -146,6 +147,8 @@ export function formatStartBlock(result, { workspaceId = '', repo = '', recallMo
     '- Call `constella_save` to save durable rules, decisions, preferences, or a session handoff. Send a `subject` (the ONE thing it is about, by its own name with zero qualifiers: "Osprey", never "Osprey Payments"), the decision with its reason, and explicit `places` (`[]` for global preferences, canonical `{repo, path, function_name}` for code with `path`/`function_name` paired with `repo`, or `{kind, key}` for non-code). Use `scope="me"` for personal notes and `scope="workspace"` ONLY for facts meant for the whole team.',
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
+    '- ' + REPORT_MEMORY,
+    '- ' + conflictGuidance('constella'),
     CODING_GUIDANCE,
     BUILD_DOCS_GUIDANCE,
   ];
@@ -263,6 +266,8 @@ export function formatFallbackBlock({ workspaceId = '' } = {}) {
     '- Call `constella_save` to save durable rules, decisions, preferences, or handoffs with a `subject` (the thing itself: "Osprey", never "Osprey Payments") and explicit `places` (`[]` for global preferences, `{repo, path, function_name}` for code, `{kind, key}` for non-code; `scope="me"` for personal, `scope="workspace"` only when shared with the team).',
     '- Call `constella_forget` to remove a personal memory or retire a workspace memory by `id`.',
     '- When the user says "remember", "forget", "update", etc. about something not implementation-related, log, update, or remove it in Constella (`constella_save` with `replaces=<id>` to update, or `constella_forget`).',
+    '- ' + REPORT_MEMORY,
+    '- ' + conflictGuidance('constella'),
     CODING_GUIDANCE,
     BUILD_DOCS_GUIDANCE,
     '</constella-memory>',

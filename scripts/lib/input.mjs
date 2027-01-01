@@ -33,6 +33,22 @@ export function readStdinJson(timeoutMs = 1000) {
   });
 }
 
+/** Unwrap an MCP tool result. Never parse a memory's own text as tool output. */
+export function memoryToolResult(value, depth = 0) {
+  if (depth > 5 || !value) return null;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  if (!value || typeof value !== 'object' || value.isError || value.is_error || value.error || value.ok === false || value.success === false) return null;
+  if (Array.isArray(value)) {
+    const block = value.find(part => part?.type === 'text');
+    return memoryToolResult(block?.text, depth + 1);
+  }
+  if (value.sources || value.metadata || value.open_disputes || value.openDisputes || value.commit_status || value.memory_id || value.id) return value;
+  const inner = value.structuredContent ?? value.structured_content ?? value.result ?? value.content;
+  return inner === undefined ? value : memoryToolResult(inner, depth + 1);
+}
+
 /** The value after `--name` in argv, or ''. */
 export function argValue(argv, name) {
   const i = argv.indexOf(name);
@@ -54,19 +70,22 @@ export function detectHost(argv, env, input) {
   return 'claude-code';
 }
 
-/** The hook mode from argv (start | file | postfile | postsave | stop | save | compact), else from the event name. '' when unknown. */
+/** The hook mode from argv, else from the event name. '' when unknown. */
 export function pickMode(argv, input) {
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--client') {
       i += 1;
-    } else if (['start', 'file', 'postfile', 'postsave', 'stop', 'save', 'compact'].includes(argv[i])) {
+    } else if (['start', 'file', 'postfile', 'postsave', 'postread', 'stop', 'save', 'compact'].includes(argv[i])) {
       return argv[i];
     }
   }
   const event = input && input.hook_event_name;
   if (event === 'SessionStart') return 'start';
   if (event === 'PreToolUse') return /__memory_add$/.test(String((input && input.tool_name) || '')) ? 'save' : 'file';
-  if (event === 'PostToolUse') return /__memory_(add|forget)$/.test(String((input && input.tool_name) || '')) ? 'postsave' : 'postfile';
+  if (event === 'PostToolUse') {
+    if (/__(memory_(read|recall)|notes_read)$/.test(input.tool_name)) return 'postread';
+    return /__memory_(add|forget)$/.test(input.tool_name) ? 'postsave' : 'postfile';
+  }
   if (event === 'Stop') return 'stop';
   if (event === 'PreCompact') return 'compact';
   return '';
