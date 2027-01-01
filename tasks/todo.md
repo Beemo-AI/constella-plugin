@@ -6,7 +6,7 @@
 
 ## Review
 
-All 310 plugin tests passed. Both choices, pending saves, scope checks and confirmation were covered without touching a live account.
+All 312 plugin tests passed. The hook reported new conflicts on a previously shown rule in the same repo and another repo, and OpenCode matched the configured code places outside Git. Both choices, pending saves, scope checks and confirmation were covered without touching a live account.
 
 # STLLA-1642 — Short notices for memories used or saved
 

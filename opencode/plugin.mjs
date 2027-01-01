@@ -17,7 +17,7 @@
 //   Pass `beforeUpload(payload)` to run a custom PII/secret scrubber before anything leaves OpenCode.
 
 import { implicitRepo } from './relevance.mjs';
-import { conflictCall, conflictHints, toolFeedback } from './feedback.mjs';
+import { conflictCall, conflictHints, conflictRepos, toolFeedback } from './feedback.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -361,10 +361,10 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
   }
 
   // Keep transient conflicts out of the static prompt, which is replayed on every turn.
-  function queueConflicts(st, result) {
+  function queueConflicts(st, result, args) {
     if (!Array.isArray(result?.sources)) return;
     const hints = conflictHints(result.sources, {
-      prefix: 'constella', repos: [detectedRepo], allowedScope: activeConflictScope(), seen: st.shownIds,
+      prefix: 'constella', repos: conflictRepos(args), allowedScope: activeConflictScope(), seen: st.shownIds,
     });
     for (const { key, text } of hints) {
       st.shownIds.add(key);
@@ -445,7 +445,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
     });
     st.text = formatted.text;
     st.shownIds = formatted.shownIds;
-    queueConflicts(st, res.result);
+    queueConflicts(st, res.result, recallArgs);
     opencodeDebugLog(mergedOptions.env || process.env, {
       mode: 'start',
       outcome: 'ok',
@@ -808,7 +808,7 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
 
           const res = await client.callTool('memory_recall', args, { timeoutMs: config.startTimeoutMs });
           if (res.ok && res.result) {
-            queueConflicts(st, res.result);
+            queueConflicts(st, res.result, args);
             const turnBlock = formatTurnRecallBlock(res.result, {
               skipIds: st.shownIds,
               label: 'Memories relevant to this turn',
@@ -849,12 +849,10 @@ export async function setupConstellaPlugin(ctx, overrideOptions = {}) {
       if (st.seenFolders.has(folder)) return;
       st.seenFolders.add(folder);
 
-      const res = await callStartRecall(
-        { mode: 'start', repo: detectedRepo, files: [file], scope: activeRecallScope(), limit: 5, session_id: sid },
-        1500,
-      );
+      const args = { mode: 'start', repo: detectedRepo, files: [file], scope: activeRecallScope(), limit: 5, session_id: sid };
+      const res = await callStartRecall(args, 1500);
       if (res.ok && res.result) {
-        queueConflicts(st, res.result);
+        queueConflicts(st, res.result, args);
         const block = formatTurnRecallBlock(res.result, {
           skipIds: st.shownIds,
           label: `Memories for ${folder}`,

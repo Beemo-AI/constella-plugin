@@ -304,6 +304,29 @@ test('a conflict appears once, fetches only its choices and requires a clear pic
   }
 });
 
+test('OpenCode outside Git only asks about conflicts in configured code places', async () => {
+  const places = [{ repo: 'acme/site' }];
+  const srv = await startMockServer(() => ({ body: { result: {
+    sources: ['acme/site', 'acme/other'].map((repo, i) => ({
+      id: 'item' + i, scope_kind: 'personal', places: [{ repo }], text: 'Example.',
+      open_disputes: [{ dispute_id: 'choice' + i, status: 'open' }],
+    })),
+  } } }));
+  const { ctx, sessionHooks } = makeMockV2Context({ apiUrl: srv.baseUrl, token: 'cps_fake', userId: 'alice', repo: '', places });
+  const handle = await createConstellaPlugin().setup(ctx);
+  try {
+    const start = { sessionId: 'one', system: [] };
+    await sessionHooks.get('context')(start);
+    assert.deepEqual(srv.requests[0].body.arguments.places, places);
+    const hints = start.system.slice(1).map(part => part.text).join('\n');
+    assert.match(hints, /constella_conflicts\(scope="me", conflict_id="choice0"\)/);
+    assert.doesNotMatch(hints, /choice1/);
+  } finally {
+    await handle.dispose();
+    await srv.close();
+  }
+});
+
 test('OpenCode read and save replies distinguish a confirmed write from an open conflict', async () => {
   const item = { scopeKind: 'personal', conflict_scope: 'me', openDisputes: [{ disputeId: 'same', status: 'open' }] };
   const srv = await startMockServer(req => {

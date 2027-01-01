@@ -475,13 +475,13 @@ export const CROSS_CAP = 3000;
  * Before the first edit in a repo whose memory this session has not loaded yet (a session that started in
  * another repo or outside git): that repo's handoff, rules and pinned notes, with ITS box and save target.
  */
-export function crossRepoBlock({ repo, box, files, sources, seen, now = Date.now(), cap = CROSS_CAP }) {
+export function crossRepoBlock({ repo, box, files, sources, conflictSources, seen, now = Date.now(), cap = CROSS_CAP }) {
   const r = safeName(repo, 'unknown');
   const scope = box && box.shared ? ` and searches about it use scope="${safeName(box.recallScope, 'me')}"` : '';
   const header = `Constella memory for ${r} (${boxLabel(box)}), loaded before the first edit in this repo in this session. Saves about ${r} go to to="${saveTarget(box)}"${scope}; never use another repo's box for it.`;
   const fill = new Filler(cap - header.length - 1 - MORE_RESERVE);
   const items = cleanSources(sources);
-  fill.addConflicts(items, repo, box?.team, seen);
+  fill.addConflicts(conflictSources ?? items, repo, box?.team, seen);
   const handoff = items.find((s) => s.tier === 'handoff');
   const rules = items.filter((s) => s.tier === 'rule');
   const rank = (s) => NOTE_ORDER.indexOf(s.tier) + 1 || NOTE_ORDER.length + 1;
@@ -503,7 +503,7 @@ export function crossRepoBlock({ repo, box, files, sources, seen, now = Date.now
       if (fill.add(first ? [heading, line] : [line])) first = false;
     }
   }
-  if (!items.length) fill.add(['Nothing saved for this repo yet.']);
+  if (!items.length && !fill.lines.length) fill.add(['Nothing saved for this repo yet.']);
   const out = [header, ...fill.lines];
   if (fill.dropped) out.push(`(${fill.dropped} more: ${loadCall(repo, box)}.)`);
   return out.join('\n').slice(0, cap);
@@ -554,14 +554,13 @@ export function fallbackBlock({
  * The block shown before a file edit: rules and decisions pinned to these files or their folders.
  * Inputs: the repo-relative files, the repo, and the `file`-tier sources not shown before.
  */
-export function fileBlock({ files, repo, sources, teamBox, seen, now = Date.now(), cap = FILE_CAP }) {
+export function fileBlock({ files, repo, sources, conflictSources, teamBox, seen, now = Date.now(), cap = FILE_CAP }) {
   const list = cleanSources(sources);
   const where = files.length === 1 ? `${files[0]} or its folders` : 'the files being edited';
   const header = `Constella memory pinned to ${where} (repo: ${safeName(repo, 'unknown')}), saved by the user or their AI tools:`;
   const fill = new Filler(cap - header.length - 1 - MORE_RESERVE);
-  fill.addConflicts(list, repo, teamBox, seen);
+  fill.addConflicts(conflictSources ?? list, repo, teamBox, seen);
   for (const src of list) {
-    if (seen?.has(src.id)) continue;
     const about = [whoSaved(src), ageText(whenMs(src), now)].filter(Boolean).join(', ');
     fill.add([`- ${titleAndText(src, FILE_ITEM_CUT)}   [${src.id}]${about ? ` (${about})` : ''}`]);
   }

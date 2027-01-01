@@ -26,6 +26,14 @@ export function conflictCall(command, input = {}) {
   return { name: 'memory_resolve', args: { scope, conflict_id, resolution, choice_token }, approved: true };
 }
 
+/** Match conflict pointers to the same code places that were used for a recall. */
+export function conflictRepos(args) {
+  if (args.repo) return [args.repo];
+  const repos = Array.isArray(args.context_repos) ? args.context_repos : [];
+  const places = Array.isArray(args.places) ? args.places : [];
+  return [...repos, ...places.map(place => place?.repo).filter(Boolean)];
+}
+
 /** Only use structured pointers. Never copy reasons, options or user text into a tool instruction. */
 export function conflictHints(sources, { allowedScope = 'me', repos = [], seen = new Set(), prefix = 'memory' } = {}) {
   const hints = [];
@@ -69,9 +77,9 @@ export function toolFeedback(result, { args, write = false, seen, prefix, active
   if (!result || result.error || result.ok === false || result.success === false) return '';
   const requested = write ? args.to : args.scope;
   const allowedScope = requested && requested !== 'all' ? requested : activeScope;
-  const repos = args.repo ? [args.repo] : args.context_repos;
+  const repos = conflictRepos(args);
   const hints = conflictHints(Array.isArray(result.sources) ? result.sources : [result], {
-    allowedScope, repos: Array.isArray(repos) ? repos : null, seen, prefix,
+    allowedScope, repos: repos.length || Array.isArray(args.context_repos) ? repos : null, seen, prefix,
   });
   const lines = [];
   const actualScope = result.conflict_scope ?? result.scope;

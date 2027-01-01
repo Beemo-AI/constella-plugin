@@ -96,6 +96,30 @@ test('a later file hook can report a new conflict once without repeating the rec
   }
 });
 
+test('a rule can gain a conflict after startup, even on the first edit in another repo', async () => {
+  const other = makeRepo({ remote: 'https://github.com/acme/other.git', name: 'other' });
+  cleanup.push(other.parent);
+  const api = await fakeApi(req => recallAnswer([{
+    id: 'rule', tier: 'rule', scope_kind: 'personal', text: 'Use pnpm.',
+    ...(req.body.arguments.files ? { open_disputes: [{ dispute_id: 'd1', status: 'open' }] } : {}),
+  }]));
+  try {
+    for (const dir of [repo.dir, other.dir]) {
+      const start = ccInput('SessionStart');
+      const env = envFor(api.url);
+      assert.match(contextOf((await runHook('start', start, env)).stdout), /Use pnpm/);
+      const result = await runHook('file', {
+        ...start, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'x.ts') },
+      }, env);
+      const report = contextOf(result.stdout);
+      assert.match(report, /memory_conflicts\(scope="me", conflict_id="d1"\)/);
+      assert.doesNotMatch(report, /Use pnpm|Nothing saved/);
+    }
+  } finally {
+    await api.close();
+  }
+});
+
 test('Claude and Codex post-save hooks handle MCP replies without exposing memory text or asking on queued or close-only results', async () => {
   const api = await fakeApi();
   try {

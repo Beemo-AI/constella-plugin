@@ -421,15 +421,15 @@ async function runFile({ env, input, host, started, budget }) {
       debugLog(env, { mode: 'file', host, outcome: 'nothing', status: res.status, code: res.code, error: res.error, files: asked, ms: Date.now() - started });
       continue;
     }
+    // Even a previously shown rule can have gained a conflict. Limit the repeated text only.
     const unseen = sources.filter((s) => s && s.id != null && !state.shown.has(String(s.id)));
     let text = '';
     if (loaded) {
-      // A previously shown memory can have gained an open conflict since session start.
-      const items = sources.filter((s) => s && (s.tier === 'file' || (!s.tier && s.object_kind)));
-      if (items.length) text = fileBlock({ files: asked, repo: resolved.repo, sources: items, teamBox: resolved.team, seen: state.shown });
+      const items = unseen.filter((s) => s.tier === 'file' || (!s.tier && s.object_kind));
+      text = fileBlock({ files: asked, repo: resolved.repo, sources: items, conflictSources: sources, teamBox: resolved.team, seen: state.shown });
     } else {
       const box = { ...resolved, teamName: repoConfig && resolved.shared ? repoConfig.teamName : '' };
-      text = crossRepoBlock({ repo: resolved.repo, box, files: asked, sources: unseen, seen: state.shown });
+      text = crossRepoBlock({ repo: resolved.repo, box, files: asked, sources: unseen, conflictSources: sources, seen: state.shown });
     }
     if (!text) {
       debugLog(env, { mode: 'file', host, outcome: 'no_new_items', status: res.status, files: asked, ms: Date.now() - started });
